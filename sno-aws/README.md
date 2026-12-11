@@ -84,6 +84,11 @@ bash down.sh    # destroys, then runs check-leftovers.sh
 bash check-leftovers.sh   # any time, read-only; no argument = sweep the whole region
 ```
 
+Logging in after `up.sh`:
+- **Console URL and password:** the installer prints both at the end of its output. To see them again: `grep -E 'web-console|kubeadmin' "$(cat ~/.sno-aws/current)/.openshift_install.log" | tail -2`. The user name is `kubeadmin`, and the password is also in `auth/kubeadmin-password` in the cluster folder.
+- **The URL** is always `https://console-openshift-console.apps.<name>.<baseDomain>`, so `https://console-openshift-console.apps.sno.lab.example.com` for the example config. The browser warns about the certificate, because the cluster uses its own self-signed one; accepting it is expected for a lab.
+- **`oc` login:** `export KUBECONFIG=$(cat ~/.sno-aws/current)/auth/kubeconfig`, then `oc whoami --show-console` prints the same URL.
+
 ## Running from GitHub Actions (no local machine needed)
 Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
 - **SNO up** (manual): waits for your approval, installs the cluster, and saves the install folder to a private S3 bucket under `current/`. The installer's output, which includes the kubeadmin password, goes to that bucket as `current/create.log`, never to the Actions log. This repo is public, so anyone can read its Actions logs.
@@ -125,7 +130,15 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
    - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
 
 ### Using it
-Actions > SNO up > Run workflow, then approve the run. When it finishes, download `current/auth/kubeconfig` (or `kubeadmin-password` for the console) from the bucket in the S3 console or with `aws s3 cp`. When done: Actions > SNO down > Run workflow.
+Actions > SNO up > Run workflow, then approve the run. When it finishes, the login details are in the S3 bucket, not in the Actions log. From WSL Fedora or CloudShell, with `<bucket>` as your bucket:
+```
+aws s3 cp s3://<bucket>/current/create.log - | grep -E 'web-console|kubeadmin'   # console URL, then user kubeadmin and its password
+aws s3 cp s3://<bucket>/current/auth/kubeconfig ~/.sno-aws/kubeconfig              # for oc
+export KUBECONFIG=~/.sno-aws/kubeconfig && oc whoami --show-console
+```
+The console URL is `https://console-openshift-console.apps.<name>.<baseDomain>` and the user name is `kubeadmin`; the password is also at `current/auth/kubeadmin-password`. You can download either file in the S3 console instead. Expect a certificate warning in the browser (self-signed). The local AWS user needs read access to the bucket; the installer policy alone doesn't include it, so run these with the account you used for setup (CloudShell is simplest).
+
+When done: Actions > SNO down > Run workflow. Delete `~/.sno-aws/kubeconfig` afterwards; it stops working once the cluster is gone.
 
 Note: GitHub pauses scheduled workflows in a public repo after 60 days with no commits, so the hourly teardown is a backstop, not a guarantee. Keep the AWS Budget alert too.
 
