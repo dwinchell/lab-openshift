@@ -57,11 +57,22 @@ This is a personal lab: use only your personal Red Hat account and your own AWS 
    ```
    File names can differ slightly by version; use the ones in your Downloads folder. Fedora puts `~/bin` on your PATH; open a new terminal if `openshift-install version` isn't found.
 4. Clone this repo inside the Linux home (`cd ~ && git clone ...`), not under `/mnt/c`. The scripts keep the install folder in `~/.sno-aws`, which also stays on the Linux side, and that folder holds `metadata.json` and your cluster credentials.
-5. Run `aws configure` and continue with "One-time setup" below.
+5. Continue with "One-time setup" below; step 1 there ends with `aws configure` in Fedora.
 
 ## One-time setup
-1. AWS account with an IAM user for the installer (see "Configuring an AWS account" in the OpenShift docs) and `aws configure`.
-2. Public Route 53 hosted zone for your base domain.
+1. AWS account and an IAM user for the installer. Sign in to your personal AWS account in the browser and open CloudShell (the `>_` icon at the top of the console). It is already signed in as you and has the `aws` CLI and `git`. In CloudShell:
+   ```
+   git clone https://github.com/dwinchell/lab-openshift && cd lab-openshift
+   aws iam create-user --user-name sno-installer
+   POLICY_ARN=$(aws iam create-policy --policy-name openshift-installer \
+     --policy-document "$(jq -c . sno-aws/github-actions/installer-policy.json)" \
+     --query Policy.Arn --output text)
+   aws iam attach-user-policy --user-name sno-installer --policy-arn "$POLICY_ARN"
+   aws iam create-access-key --user-name sno-installer
+   ```
+   The policy is Red Hat's installer permission list (see "Running from GitHub Actions" below for the source). It goes on as a managed policy because a user's inline policies are capped at 2,048 characters; compacted, this one is about 6,100 of the 6,144 a managed policy allows.
+   `create-access-key` prints an `AccessKeyId` and `SecretAccessKey` once. On the machine that runs the scripts (WSL Fedora on Windows), run `aws configure`, paste both, and set the region to `us-east-1`. Then `aws sts get-caller-identity` should end in `user/sno-installer`. Close CloudShell afterwards; the secret isn't shown again, so if you lose it, delete the key and make a new one.
+2. Public Route 53 hosted zone for your base domain. If you own a domain elsewhere, use a subdomain of it, e.g. `lab.example.com`. In CloudShell: `aws route53 create-hosted-zone --name lab.example.com --caller-reference $(date +%s)`. It prints four `NameServers`; at your domain's DNS provider, add an `NS` record for `lab` pointing to those four. `dig NS lab.example.com +short` should then list them. Put `lab.example.com` as `baseDomain` in your install config.
 3. `openshift-install`, `aws` CLI v2 and `jq` on your PATH.
 4. `mkdir -p ~/.sno-aws`, copy `install-config.example.yaml` to `~/.sno-aws/install-config.yaml`, fill in the `<...>` values.
 5. Strongly suggested: an AWS Budget alert (e.g. $10/month) so a forgotten cluster emails you.
