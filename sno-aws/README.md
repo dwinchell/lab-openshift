@@ -136,7 +136,7 @@ aws s3 cp s3://<bucket>/current/create.log - | grep -E 'web-console|kubeadmin'  
 aws s3 cp s3://<bucket>/current/auth/kubeconfig ~/.sno-aws/kubeconfig              # for oc
 export KUBECONFIG=~/.sno-aws/kubeconfig && oc whoami --show-console
 ```
-The console URL is `https://console-openshift-console.apps.<name>.<baseDomain>` and the user name is `kubeadmin`; the password is also at `current/auth/kubeadmin-password`. You can download either file in the S3 console instead. Expect a certificate warning in the browser (self-signed). The local AWS user needs read access to the bucket; the installer policy alone doesn't include it, so run these with the account you used for setup (CloudShell is simplest).
+The console URL is `https://console-openshift-console.apps.<name>.<baseDomain>` and the user name is `kubeadmin`; the password is also at `current/auth/kubeadmin-password`. You can download either file in the S3 console instead. Expect a certificate warning in the browser (self-signed). The `sno-installer` user from local setup can read the bucket (Red Hat's list includes `s3:GetObject` on all buckets), and so can CloudShell.
 
 When done: Actions > SNO down > Run workflow. Delete `~/.sno-aws/kubeconfig` afterwards; it stops working once the cluster is gone.
 
