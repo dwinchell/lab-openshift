@@ -97,16 +97,19 @@ Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
 
 Use either the local scripts or the workflows for a given cluster, not both: they keep state in different places.
 
-### One-time setup (run in CloudShell, inside the `lab-openshift` clone; replace `<bucket>`)
+### One-time setup (run in CloudShell, inside the `lab-openshift` clone)
 Your AWS account ID never goes in this repo. The commands below fill it in at run time, and the role ARN, which contains it, is stored as a GitHub secret. The workflows also mask it in their logs.
 1. Let AWS trust GitHub's sign-in tokens:
    ```
    aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
    ```
-2. Create the state bucket. New S3 buckets block public access and are encrypted by default; check both in the S3 console.
+2. Create the state bucket with a random suffix. S3 bucket names are shared by every AWS account, so a fixed name written in this public repo could be created by someone else first. New S3 buckets block public access and are encrypted by default; check both in the S3 console.
    ```
-   aws s3api create-bucket --bucket <bucket> --region us-east-1
+   BUCKET=sno-lab-state-$(openssl rand -hex 4)
+   aws s3api create-bucket --bucket "$BUCKET" --region us-east-1
+   echo "$BUCKET"   # this name goes in the SNO_STATE_BUCKET variable in step 6
    ```
+   Both workflows also check that the bucket belongs to your account before using it.
 3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. Its `<ACCOUNT_ID>` placeholder is filled in a temporary copy, so the file in the repo keeps the placeholder:
    ```
    ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
@@ -137,7 +140,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
 6. Secrets and variables:
    - Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it.
    - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
-   - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
+   - Repository variables: `SNO_STATE_BUCKET`: the bucket name from step 2, just the name (e.g. `sno-lab-state-1a2b3c4d`), not an ARN or `s3://` path; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
 
 ### Using it
 Actions > SNO up > Run workflow, then approve the run. When it finishes, the login details are in the S3 bucket, not in the Actions log. From WSL Fedora or CloudShell, with `<bucket>` as your bucket:
