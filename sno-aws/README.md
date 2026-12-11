@@ -140,7 +140,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
 6. Secrets and variables:
    - Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it.
    - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
-   - Repository variables: `SNO_STATE_BUCKET`: the bucket name from step 2, just the name (e.g. `sno-lab-state-1a2b3c4d`), not an ARN or `s3://` path; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
+   - Repository variables: `SNO_STATE_BUCKET`: the bucket name from step 2, just the name (e.g. `sno-lab-state-1a2b3c4d`), not an ARN or `s3://` path; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, the newest release; set `stable-4.22` to stay on the version that `installer-policy.json` was copied from, since a newer release may need different permissions), `SNO_MAX_HOURS` (default 6)
 
 ### Using it
 Actions > SNO up > Run workflow, then approve the run. When it finishes, the login details are in the S3 bucket, not in the Actions log. From WSL Fedora or CloudShell, with `<bucket>` as your bucket:
