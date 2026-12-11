@@ -1,0 +1,56 @@
+# Single Node OpenShift on AWS (installer-provisioned).
+# Copy to ~/.sno-aws/install-config.yaml, replace the <...> values, and keep it private:
+# it holds your pull secret. up.sh copies it into a fresh folder each time.
+apiVersion: v1
+baseDomain: <sandbox.example.com>            # must be a public Route 53 hosted zone in this AWS account
+metadata:
+  name: sno
+controlPlane:
+  name: master
+  replicas: 1                         # one node = SNO
+  architecture: amd64
+  hyperthreading: Enabled
+  platform:
+    aws:
+      type: m6a.2xlarge          # m6a.2xlarge (8 vCPU/32 GiB) recommended; m6i.xlarge is the 4 vCPU/16 GiB floor
+      zones:
+      - us-east-1a                       # pin ONE zone: one NAT gateway instead of one per zone
+      rootVolume:
+        size: 120
+        type: gp3
+compute:
+- name: worker
+  replicas: 0                         # 0 workers makes the single node schedulable
+  architecture: amd64
+  hyperthreading: Enabled
+  platform:
+    aws:
+      zones:
+      - us-east-1a                       # keep this the same zone, or the installer builds subnets/NAT in more zones
+networking:
+  networkType: OVNKubernetes
+  machineNetwork:
+  - cidr: 10.0.0.0/16
+  clusterNetwork:
+  - cidr: 10.128.0.0/14
+    hostPrefix: 23
+  serviceNetwork:
+  - 172.30.0.0/16
+platform:
+  aws:
+    region: us-east-1
+    userTags:                         # every AWS resource gets these, so leftovers are easy to find
+      purpose: sno-sandbox
+      sno-cluster: sno
+publish: External
+# Optional, for the 4 vCPU size only: trim optional capabilities to save memory.
+# Check the "Cluster capabilities" docs for your version before using this.
+# capabilities:
+#   baselineCapabilitySet: None
+#   additionalEnabledCapabilities:
+#   - marketplace
+#   - OperatorLifecycleManager
+#   - Console
+#   - Ingress
+pullSecret: '<paste pull secret from console.redhat.com/openshift/install, signed in with your PERSONAL Red Hat account>'
+sshKey: '<paste your ssh public key>'

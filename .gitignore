@@ -1,0 +1,5 @@
+# Never commit a real install-config (it holds the pull secret) or installer state
+install-config.yaml
+auth/
+metadata.json
+.openshift_install*
