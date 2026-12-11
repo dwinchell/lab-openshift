@@ -28,6 +28,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true     # keep the account ID out of the public log
 
       - name: Decide whether to destroy
         id: check

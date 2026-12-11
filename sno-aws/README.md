@@ -91,7 +91,8 @@ Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
 
 Use either the local scripts or the workflows for a given cluster, not both: they keep state in different places.
 
-### One-time setup (you run these; replace `<ACCOUNT_ID>` and `<bucket>`)
+### One-time setup (run in CloudShell, inside the `lab-openshift` clone; replace `<bucket>`)
+Your AWS account ID never goes in this repo. The commands below fill it in at run time, and the role ARN, which contains it, is stored as a GitHub secret. The workflows also mask it in their logs.
 1. Let AWS trust GitHub's sign-in tokens:
    ```
    aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
@@ -100,10 +101,12 @@ Use either the local scripts or the workflows for a given cluster, not both: the
    ```
    aws s3api create-bucket --bucket <bucket> --region us-east-1
    ```
-3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. Put your account ID in it first.
+3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. Its `<ACCOUNT_ID>` placeholder is filled in a temporary copy, so the file in the repo keeps the placeholder:
    ```
+   ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+   sed "s/<ACCOUNT_ID>/$ACCOUNT_ID/" sno-aws/github-actions/trust-policy.json > /tmp/trust-policy.json
    aws iam create-role --role-name sno-lab-github --max-session-duration 7200 \
-     --assume-role-policy-document file://sno-aws/github-actions/trust-policy.json
+     --assume-role-policy-document file:///tmp/trust-policy.json
    ```
    Then give it the permissions from Red Hat's "Required AWS permissions for the IAM user" list (OpenShift 4.22 docs, "Configuring an AWS account"), which `github-actions/installer-policy.json` holds, one statement per doc group. It includes the mint-mode extras (`iam:CreateUser`, `iam:CreateAccessKey`) and the optional quota check. It is attached as an inline policy because it is too big for one managed policy:
    ```
@@ -117,7 +120,7 @@ Use either the local scripts or the workflows for a given cluster, not both: the
    - `sno-lab`: add yourself as a required reviewer, and limit deployment branches to `main`.
    - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so the hourly teardown can run.
 5. Secrets and variables:
-   - Repository secret `AWS_ROLE_ARN`: `arn:aws:iam::<ACCOUNT_ID>:role/sno-lab-github`
+   - Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it.
    - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
    - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
 

@@ -27,6 +27,7 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true     # keep the account ID out of the public log
           role-duration-seconds: 7200   # install takes ~45-60 min; the role must allow 2 h
 
       - name: Refuse if the state bucket is unreachable or a cluster may already be up
