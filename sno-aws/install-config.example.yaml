@@ -43,8 +43,8 @@ platform:
       purpose: sno-sandbox
       sno-cluster: sno
 publish: External
-credentialsMode: Mint                 # cluster makes its own long-lived IAM users, so it keeps working after the
-                                      # short-lived GitHub Actions credentials expire (see README)
+credentialsMode: Mint                 # cluster makes its own IAM users during install, so the installer's key can be
+                                      # deleted afterwards. Needs fixed access keys, not aws login or SSO (see README)
 # Optional, for the 4 vCPU size only: trim optional capabilities to save memory.
 # Check the "Cluster capabilities" docs for your version before using this.
 # capabilities:

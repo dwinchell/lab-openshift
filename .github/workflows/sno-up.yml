@@ -22,6 +22,7 @@ jobs:
       BUCKET: ${{ vars.SNO_STATE_BUCKET }}
       STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
       OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
+      CI_USER: sno-installer-ci   # IAM user whose key the installer uses; this workflow deletes every key on it
     steps:
       - uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -30,6 +31,12 @@ jobs:
           mask-aws-account-id: true     # keep the account ID out of the public log
           role-duration-seconds: 7200   # install takes ~45-60 min; the role must allow 2 h
 
+      - name: Delete stray keys on the CI user (left by a run that was cancelled mid-way)
+        run: |
+          for K in $(aws iam list-access-keys --user-name "$CI_USER" --query 'AccessKeyMetadata[].AccessKeyId' --output text); do
+            aws iam delete-access-key --user-name "$CI_USER" --access-key-id "$K"; echo "Deleted stray key $K"
+          done
+
       - name: Refuse if the state bucket is unreachable or a cluster may already be up
         run: |
           aws s3api head-bucket --bucket "$BUCKET"   # without the bucket, down could not find the cluster later
@@ -37,12 +44,14 @@ jobs:
             echo "Cluster state already in S3. Run 'SNO down' first."; exit 1
           fi
 
-      - name: Download openshift-install and check its checksum
+      - name: Download openshift-install and oc, and check their checksums
         run: |
           MIRROR=https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/$OCP_VERSION
           curl -fsSLO "$MIRROR/openshift-install-linux.tar.gz"
-          curl -fsSL "$MIRROR/sha256sum.txt" | grep ' openshift-install-linux.tar.gz$' | sha256sum -c -
+          curl -fsSLO "$MIRROR/openshift-client-linux.tar.gz"
+          curl -fsSL "$MIRROR/sha256sum.txt" | grep -E ' openshift-(install|client)-linux.tar.gz$' | sha256sum -c -
           tar -xzf openshift-install-linux.tar.gz openshift-install
+          tar -xzf openshift-client-linux.tar.gz oc
 
       - name: Write install-config from the secret
         env:
@@ -52,11 +61,33 @@ jobs:
           printf '%s\n' "$INSTALL_CONFIG" > cluster/install-config.yaml
           date +%s > cluster/created-at   # the scheduled teardown measures age from this
 
+      # The installer accepts only fixed access keys, not the temporary ones from OIDC,
+      # so this run makes a key for the CI user and deletes it again after install.
+      - name: Make an access key for this run
+        run: |
+          read -r ID SECRET < <(aws iam create-access-key --user-name "$CI_USER" \
+            --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
+          [ -n "$SECRET" ] || { echo "Could not make a key for $CI_USER."; exit 1; }
+          echo "::add-mask::$SECRET"
+          printf '%s %s\n' "$ID" "$SECRET" > "$RUNNER_TEMP/run-key"   # runner temp is wiped after the job
+          echo "Made key $ID for $CI_USER."
+
       - name: Create cluster (output goes to S3, not this log)
         run: |
+          read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY < "$RUNNER_TEMP/run-key"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+          unset AWS_SESSION_TOKEN   # only this step uses the run key; later steps use the OIDC role
+          for i in 1 2 3 4 5 6; do aws sts get-caller-identity >/dev/null 2>&1 && break; sleep 10; done   # new keys take a few seconds to work
           ./openshift-install create cluster --dir cluster > cluster/create.log 2>&1 \
             || { echo "Install failed. See current/create.log in the bucket, then run 'SNO down'."; exit 1; }
           echo "Cluster is up. kubeconfig and kubeadmin password are under current/auth/ in the bucket."
+
+      - name: Remove the cluster's copy of the run key
+        if: success()
+        run: |
+          # In Mint mode the cluster made its own IAM users during install and no longer needs
+          # this key. Red Hat documents deleting this secret after install on AWS.
+          ./oc --kubeconfig cluster/auth/kubeconfig -n kube-system delete secret aws-creds
 
       - name: Save cluster state to S3 (runs even if create failed, so down can clean up)
         if: always()
@@ -64,3 +95,11 @@ jobs:
           if [ -f cluster/metadata.json ]; then
             aws s3 sync cluster "$STATE/" --only-show-errors
           fi
+
+      - name: Delete the run key (runs even if anything above failed)
+        if: always()
+        run: |
+          for K in $(aws iam list-access-keys --user-name "$CI_USER" --query 'AccessKeyMetadata[].AccessKeyId' --output text); do
+            aws iam delete-access-key --user-name "$CI_USER" --access-key-id "$K"; echo "Deleted key $K"
+          done
+          rm -f "$RUNNER_TEMP/run-key"
