@@ -41,6 +41,27 @@ Install takes ~40-50 min of that; destroy ~10 min.
 ## Subscription
 This is a personal lab: use only your personal Red Hat account and your own AWS account, nothing from work. Get the pull secret while signed in to console.redhat.com/openshift/install with your personal account. Each cluster you install with it gets a 60-day self-supported evaluation. When that lapses, OpenShift Cluster Manager shows "Evaluation expired" (no support), but since you destroy the cluster after each session, every new one starts its own 60-day window.
 
+## Running from Windows (WSL2)
+`openshift-install` only runs on Linux or macOS, and these scripts are bash, so on Windows run everything inside WSL2 with Ubuntu.
+
+1. In PowerShell as administrator: `wsl --install` (installs WSL2 with Ubuntu; needs Windows 10 2004+ or Windows 11). Restart, then open Ubuntu and create your Linux user.
+2. In Ubuntu: `sudo apt update && sudo apt install -y unzip jq git`
+3. AWS CLI v2 (AWS's Linux steps):
+   ```
+   curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o awscliv2.zip
+   unzip awscliv2.zip && sudo ./aws/install && aws --version
+   ```
+4. In your Windows browser, signed in with your personal Red Hat account, open console.redhat.com/openshift/install/aws and download the **Linux x86_64** OpenShift installer and command-line tools (`oc`), plus your pull secret. Then in Ubuntu, with `<you>` as your Windows user name:
+   ```
+   mkdir -p ~/bin ~/.sno-aws
+   tar -xzf /mnt/c/Users/<you>/Downloads/openshift-install-linux.tar.gz -C ~/bin openshift-install
+   tar -xzf /mnt/c/Users/<you>/Downloads/openshift-client-linux.tar.gz -C ~/bin oc kubectl
+   cp /mnt/c/Users/<you>/Downloads/pull-secret.txt ~/.sno-aws/
+   ```
+   File names can differ slightly by version; use the ones in your Downloads folder. Ubuntu puts `~/bin` on your PATH once it exists; open a new terminal if `openshift-install version` isn't found.
+5. Clone this repo inside the Linux home (`cd ~ && git clone ...`), not under `/mnt/c`. The scripts keep the install folder in `~/.sno-aws`, which also stays on the Linux side, and that folder holds `metadata.json` and your cluster credentials.
+6. Run `aws configure` and continue with "One-time setup" below.
+
 ## One-time setup
 1. AWS account with an IAM user for the installer (see "Configuring an AWS account" in the OpenShift docs) and `aws configure`.
 2. Public Route 53 hosted zone for your base domain.
