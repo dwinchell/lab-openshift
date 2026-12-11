@@ -22,7 +22,7 @@ jobs:
     env:
       STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
       OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
-      MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '4' }}
+      MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '6' }}
     steps:
       - uses: aws-actions/configure-aws-credentials@v6
         with:

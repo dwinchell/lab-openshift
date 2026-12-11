@@ -76,7 +76,7 @@ bash check-leftovers.sh   # any time, read-only; no argument = sweep the whole r
 ## Running from GitHub Actions (no local machine needed)
 Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
 - **SNO up** (manual): waits for your approval, installs the cluster, and saves the install folder to a private S3 bucket under `current/`. The installer's output, which includes the kubeadmin password, goes to that bucket as `current/create.log`, never to the Actions log. This repo is public, so anyone can read its Actions logs.
-- **SNO down** (manual, plus hourly): restores the install folder from S3, runs `openshift-install destroy cluster`, and deletes `current/` only after destroy succeeds. The hourly run destroys the cluster only once it is older than `SNO_MAX_HOURS` (default 4), so a forgotten cluster can't bill for days. Scheduled runs work only after this is merged to main.
+- **SNO down** (manual, plus hourly): restores the install folder from S3, runs `openshift-install destroy cluster`, and deletes `current/` only after destroy succeeds. The hourly run destroys the cluster only once it is older than `SNO_MAX_HOURS` (default 6), so a forgotten cluster can't bill for days. Scheduled runs work only after this is merged to main.
 
 Use either the local scripts or the workflows for a given cluster, not both: they keep state in different places.
 
@@ -94,14 +94,21 @@ Use either the local scripts or the workflows for a given cluster, not both: the
    aws iam create-role --role-name sno-lab-github --max-session-duration 7200 \
      --assume-role-policy-document file://sno-aws/github-actions/trust-policy.json
    ```
-   Then give the role permissions. The installer needs broad rights (it creates VPCs, instances, load balancers, IAM roles and Route 53 records). The simple option is `AdministratorAccess`, which is reasonable only in an AWS account used for nothing but this lab: `aws iam attach-role-policy --role-name sno-lab-github --policy-arn arn:aws:iam::aws:policy/AdministratorAccess`. The tighter option is the permission list in Red Hat's "Configuring an AWS account" docs, plus S3 access to `<bucket>`. Which one is your call.
+   Then give it the permissions from Red Hat's "Required AWS permissions for the IAM user" list (OpenShift 4.22 docs, "Configuring an AWS account"), which `github-actions/installer-policy.json` holds, one statement per doc group. It includes the mint-mode extras (`iam:CreateUser`, `iam:CreateAccessKey`) and the optional quota check. It is attached as an inline policy because it is too big for one managed policy:
+   ```
+   aws iam put-role-policy --role-name sno-lab-github --policy-name openshift-installer \
+     --policy-document file://sno-aws/github-actions/installer-policy.json
+   ```
+   If you change `OCP_VERSION` to another release, compare the list in that version's docs.
+
+   Why `credentialsMode: Mint` in the install-config: Red Hat's docs say the cluster keeps using the installer's credentials for its whole life, so they ask for long-term keys. The workflow's GitHub credentials last only 2 hours. In Mint mode the cluster creates its own long-lived IAM users for each component during install, so it keeps working after the session expires. It just can't make credentials for operators you add later, the same as Red Hat's supported setup where you remove the admin credential after install. This is my reading of the docs; it hasn't been tested yet. Destroy deletes those IAM users too.
 4. In GitHub, Settings > Environments:
    - `sno-lab`: add yourself as a required reviewer, and limit deployment branches to `main`.
    - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so the hourly teardown can run.
 5. Secrets and variables:
    - Repository secret `AWS_ROLE_ARN`: `arn:aws:iam::<ACCOUNT_ID>:role/sno-lab-github`
    - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
-   - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.20`), `SNO_MAX_HOURS` (default 4)
+   - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
 
 ### Using it
 Actions > SNO up > Run workflow, then approve the run. When it finishes, download `current/auth/kubeconfig` (or `kubeadmin-password` for the console) from the bucket in the S3 console or with `aws s3 cp`. When done: Actions > SNO down > Run workflow.
