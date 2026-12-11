@@ -1,0 +1,65 @@
+# Starts the SNO lab cluster. Manual only, and every run waits for your approval
+# in the sno-lab environment. Nothing secret is printed: the installer's output,
+# which includes the kubeadmin password, goes to the private S3 bucket.
+name: SNO up
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets the job get short-lived AWS credentials via OIDC; grants nothing in GitHub
+  contents: read
+
+concurrency:
+  group: sno-lab    # up and down never run at the same time
+  cancel-in-progress: false
+
+jobs:
+  up:
+    runs-on: ubuntu-latest
+    environment: sno-lab          # you approve each run; the environment only allows main
+    timeout-minutes: 110
+    env:
+      BUCKET: ${{ vars.SNO_STATE_BUCKET }}
+      STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
+      OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          role-duration-seconds: 7200   # install takes ~45-60 min; the role must allow 2 h
+
+      - name: Refuse if the state bucket is unreachable or a cluster may already be up
+        run: |
+          aws s3api head-bucket --bucket "$BUCKET"   # without the bucket, down could not find the cluster later
+          if aws s3 ls "$STATE/" >/dev/null 2>&1; then
+            echo "Cluster state already in S3. Run 'SNO down' first."; exit 1
+          fi
+
+      - name: Download openshift-install and check its checksum
+        run: |
+          MIRROR=https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/$OCP_VERSION
+          curl -fsSLO "$MIRROR/openshift-install-linux.tar.gz"
+          curl -fsSL "$MIRROR/sha256sum.txt" | grep ' openshift-install-linux.tar.gz$' | sha256sum -c -
+          tar -xzf openshift-install-linux.tar.gz openshift-install
+
+      - name: Write install-config from the secret
+        env:
+          INSTALL_CONFIG: ${{ secrets.SNO_INSTALL_CONFIG }}
+        run: |
+          mkdir cluster
+          printf '%s\n' "$INSTALL_CONFIG" > cluster/install-config.yaml
+          date +%s > cluster/created-at   # the scheduled teardown measures age from this
+
+      - name: Create cluster (output goes to S3, not this log)
+        run: |
+          ./openshift-install create cluster --dir cluster > cluster/create.log 2>&1 \
+            || { echo "Install failed. See current/create.log in the bucket, then run 'SNO down'."; exit 1; }
+          echo "Cluster is up. kubeconfig and kubeadmin password are under current/auth/ in the bucket."
+
+      - name: Save cluster state to S3 (runs even if create failed, so down can clean up)
+        if: always()
+        run: |
+          if [ -f cluster/metadata.json ]; then
+            aws s3 sync cluster "$STATE/" --only-show-errors
+          fi

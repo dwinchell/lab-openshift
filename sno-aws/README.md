@@ -1,5 +1,7 @@
 # Single Node OpenShift on AWS, on demand
 
+Co-developed with Claude.
+
 Drafts only: nothing here has been run against AWS. Prices are us-east-1 on-demand, read 2026-12-10/11.
 
 ## Cost per session
@@ -71,11 +73,47 @@ bash down.sh    # destroys, then runs check-leftovers.sh
 bash check-leftovers.sh   # any time, read-only; no argument = sweep the whole region
 ```
 
+## Running from GitHub Actions (no local machine needed)
+Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
+- **SNO up** (manual): waits for your approval, installs the cluster, and saves the install folder to a private S3 bucket under `current/`. The installer's output, which includes the kubeadmin password, goes to that bucket as `current/create.log`, never to the Actions log. This repo is public, so anyone can read its Actions logs.
+- **SNO down** (manual, plus hourly): restores the install folder from S3, runs `openshift-install destroy cluster`, and deletes `current/` only after destroy succeeds. The hourly run destroys the cluster only once it is older than `SNO_MAX_HOURS` (default 4), so a forgotten cluster can't bill for days. Scheduled runs work only after this is merged to main.
+
+Use either the local scripts or the workflows for a given cluster, not both: they keep state in different places.
+
+### One-time setup (you run these; replace `<ACCOUNT_ID>` and `<bucket>`)
+1. Let AWS trust GitHub's sign-in tokens:
+   ```
+   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
+   ```
+2. Create the state bucket. New S3 buckets block public access and are encrypted by default; check both in the S3 console.
+   ```
+   aws s3api create-bucket --bucket <bucket> --region us-east-1
+   ```
+3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. Put your account ID in it first.
+   ```
+   aws iam create-role --role-name sno-lab-github --max-session-duration 7200 \
+     --assume-role-policy-document file://sno-aws/github-actions/trust-policy.json
+   ```
+   Then give the role permissions. The installer needs broad rights (it creates VPCs, instances, load balancers, IAM roles and Route 53 records). The simple option is `AdministratorAccess`, which is reasonable only in an AWS account used for nothing but this lab: `aws iam attach-role-policy --role-name sno-lab-github --policy-arn arn:aws:iam::aws:policy/AdministratorAccess`. The tighter option is the permission list in Red Hat's "Configuring an AWS account" docs, plus S3 access to `<bucket>`. Which one is your call.
+4. In GitHub, Settings > Environments:
+   - `sno-lab`: add yourself as a required reviewer, and limit deployment branches to `main`.
+   - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so the hourly teardown can run.
+5. Secrets and variables:
+   - Repository secret `AWS_ROLE_ARN`: `arn:aws:iam::<ACCOUNT_ID>:role/sno-lab-github`
+   - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
+   - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.20`), `SNO_MAX_HOURS` (default 4)
+
+### Using it
+Actions > SNO up > Run workflow, then approve the run. When it finishes, download `current/auth/kubeconfig` (or `kubeadmin-password` for the console) from the bucket in the S3 console or with `aws s3 cp`. When done: Actions > SNO down > Run workflow.
+
+Note: GitHub pauses scheduled workflows in a public repo after 60 days with no commits, so the hourly teardown is a backstop, not a guarantee. Keep the AWS Budget alert too.
+
 ## Lines that matter for safety
 - `up.sh`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first. It refuses to run if `~/.sno-aws/current` exists (a cluster may still be up).
 - `down.sh`: `openshift-install destroy cluster` deletes only resources tagged with this cluster's ID, using `metadata.json` in the install folder. Keep that folder until destroy has finished.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
 - Nothing in these scripts deletes files except `rm ~/.sno-aws/current` (a one-line pointer file).
+- Workflows: `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes every install wait for your approval. The `> cluster/create.log` redirect keeps the kubeadmin password out of the public Actions log. `aws s3 rm` in SNO down runs only after destroy succeeded.
 
 ## Teardown checklist
 - [ ] `./down.sh` ended with "Destroyed ..."
