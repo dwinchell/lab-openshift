@@ -23,12 +23,20 @@ jobs:
       STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
       OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
       MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '6' }}
+      CI_USER: sno-installer-ci
     steps:
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
           mask-aws-account-id: true     # keep the account ID out of the public log
+
+      - name: Delete stray keys on the CI user
+        # SNO up shares this concurrency group, so no install is using a key while this runs.
+        run: |
+          for K in $(aws iam list-access-keys --user-name "$CI_USER" --query 'AccessKeyMetadata[].AccessKeyId' --output text); do
+            aws iam delete-access-key --user-name "$CI_USER" --access-key-id "$K"; echo "Deleted stray key $K"
+          done
 
       - name: Decide whether to destroy
         id: check

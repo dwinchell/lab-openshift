@@ -71,7 +71,8 @@ This is a personal lab: use only your personal Red Hat account and your own AWS 
    aws iam create-access-key --user-name sno-installer
    ```
    The policy is Red Hat's installer permission list (see "Running from GitHub Actions" below for the source). It goes on as a managed policy because a user's inline policies are capped at 2,048 characters; compacted, this one is about 6,100 of the 6,144 a managed policy allows.
-   `create-access-key` prints an `AccessKeyId` and `SecretAccessKey` once. On the machine that runs the scripts (WSL Fedora on Windows), run `aws configure`, paste both, and set the region to `us-east-1`. Then `aws sts get-caller-identity` should end in `user/sno-installer`. Close CloudShell afterwards; the secret isn't shown again, so if you lose it, delete the key and make a new one.
+   `create-access-key` prints an `AccessKeyId` and `SecretAccessKey` once. On the machine that runs the scripts (WSL Fedora on Windows), run `aws configure --profile sno`, paste both, set the region to `us-east-1`, then `export AWS_PROFILE=sno` (add it to `~/.bashrc` to keep it). `aws sts get-caller-identity` should end in `user/sno-installer`. Close CloudShell afterwards; the secret isn't shown again, so if you lose it, delete the key and make a new one.
+   Use these access keys, not `aws login` or an SSO (IAM Identity Center) profile. Those give temporary credentials, and the installer rejects them with "AWS credentials provided by ... are not valid for Mint credentials mode". It only accepts temporary credentials in Manual mode, which this setup doesn't use.
 2. Public Route 53 hosted zone for your base domain. If you own a domain elsewhere, use a subdomain of it, e.g. `lab.example.com`. In CloudShell: `aws route53 create-hosted-zone --name lab.example.com --caller-reference $(date +%s)`. It prints four `NameServers`; at your domain's DNS provider, add an `NS` record for `lab` pointing to those four. `dig NS lab.example.com +short` should then list them. Put `lab.example.com` as `baseDomain` in your install config.
 3. `openshift-install`, `aws` CLI v2 and `jq` on your PATH.
 4. `mkdir -p ~/.sno-aws`, copy `install-config.example.yaml` to `~/.sno-aws/install-config.yaml`, fill in the `<...>` values.
@@ -91,8 +92,8 @@ Logging in after `up.sh`:
 
 ## Running from GitHub Actions (no local machine needed)
 Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
-- **SNO up** (manual): waits for your approval, installs the cluster, and saves the install folder to a private S3 bucket under `current/`. The installer's output, which includes the kubeadmin password, goes to that bucket as `current/create.log`, never to the Actions log. This repo is public, so anyone can read its Actions logs.
-- **SNO down** (manual, plus hourly): restores the install folder from S3, runs `openshift-install destroy cluster`, and deletes `current/` only after destroy succeeds. The hourly run destroys the cluster only once it is older than `SNO_MAX_HOURS` (default 6), so a forgotten cluster can't bill for days. Scheduled runs work only after this is merged to main.
+- **SNO up** (manual): waits for your approval, makes an access key for the `sno-installer-ci` user, installs the cluster with it, then deletes the key and the cluster's copy of it, and saves the install folder to a private S3 bucket under `current/`. The installer's output, which includes the kubeadmin password, goes to that bucket as `current/create.log`, never to the Actions log. This repo is public, so anyone can read its Actions logs.
+- **SNO down** (manual, plus hourly): deletes any key left on `sno-installer-ci` (from a cancelled run), restores the install folder from S3, runs `openshift-install destroy cluster`, and deletes `current/` only after destroy succeeds. The hourly run destroys the cluster only once it is older than `SNO_MAX_HOURS` (default 6), so a forgotten cluster can't bill for days. Scheduled runs work only after this is merged to main.
 
 Use either the local scripts or the workflows for a given cluster, not both: they keep state in different places.
 
@@ -113,18 +114,27 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
    aws iam create-role --role-name sno-lab-github --max-session-duration 7200 \
      --assume-role-policy-document file:///tmp/trust-policy.json
    ```
-   Then give it the permissions from Red Hat's "Required AWS permissions for the IAM user" list (OpenShift 4.22 docs, "Configuring an AWS account"), which `github-actions/installer-policy.json` holds, one statement per doc group. It includes the mint-mode extras (`iam:CreateUser`, `iam:CreateAccessKey`) and the optional quota check. It is attached as an inline policy because it is too big for one managed policy:
+   Then give it two inline policies. The first is Red Hat's installer list without the mint-mode statement, which the role uses to tear clusters down and read the state bucket. The second lets it make, list and delete access keys on `sno-installer-ci` only:
    ```
+   jq '.Statement |= map(select(.Sid != "IamMintMode"))' sno-aws/github-actions/installer-policy.json > /tmp/role-policy.json
    aws iam put-role-policy --role-name sno-lab-github --policy-name openshift-installer \
-     --policy-document file://sno-aws/github-actions/installer-policy.json
+     --policy-document file:///tmp/role-policy.json
+   aws iam put-role-policy --role-name sno-lab-github --policy-name ci-run-keys \
+     --policy-document file://sno-aws/github-actions/ci-key-policy.json
    ```
-   If you change `OCP_VERSION` to another release, compare the list in that version's docs.
+   `installer-policy.json` holds the permissions from Red Hat's "Required AWS permissions for the IAM user" list (OpenShift 4.22 docs, "Configuring an AWS account"), one statement per doc group, including the mint-mode extras (`iam:CreateUser`, `iam:CreateAccessKey`) and the optional quota check. If you change `OCP_VERSION` to another release, compare the list in that version's docs.
+4. Create the user the installer runs as. It gets the same `openshift-installer` managed policy as `sno-installer` from local setup step 1 (create that policy first if you skipped local setup). Don't make keys for it yourself: each SNO up run makes one and deletes it, and both workflows delete any key they find on this user.
+   ```
+   aws iam create-user --user-name sno-installer-ci
+   aws iam attach-user-policy --user-name sno-installer-ci \
+     --policy-arn "arn:aws:iam::$ACCOUNT_ID:policy/openshift-installer"
+   ```
 
-   Why `credentialsMode: Mint` in the install-config: Red Hat's docs say the cluster keeps using the installer's credentials for its whole life, so they ask for long-term keys. The workflow's GitHub credentials last only 2 hours. In Mint mode the cluster creates its own long-lived IAM users for each component during install, so it keeps working after the session expires. It just can't make credentials for operators you add later, the same as Red Hat's supported setup where you remove the admin credential after install. This is my reading of the docs; it hasn't been tested yet. Destroy deletes those IAM users too.
-4. In GitHub, Settings > Environments:
+   Why a key per run: the installer only accepts fixed access keys, not the temporary credentials GitHub's OIDC sign-in gives, unless the cluster uses Manual mode. With `credentialsMode: Mint`, the cluster uses that key during install to create its own IAM users for each component. Once install finishes, the workflow deletes the `aws-creds` secret in `kube-system` (Red Hat documents removing it after install on AWS) and the key itself, so no long-lived key is stored in GitHub or the cluster. The cluster then can't make credentials for operators you add later, which doesn't matter for a lab that lives a few hours. Destroy deletes the component users too. This hasn't been tested yet.
+5. In GitHub, Settings > Environments:
    - `sno-lab`: add yourself as a required reviewer, and limit deployment branches to `main`.
    - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so the hourly teardown can run.
-5. Secrets and variables:
+6. Secrets and variables:
    - Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it.
    - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
    - Repository variables: `SNO_STATE_BUCKET=<bucket>`; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, or pin e.g. `stable-4.22` to match the permission list), `SNO_MAX_HOURS` (default 6)
@@ -147,7 +157,7 @@ Note: GitHub pauses scheduled workflows in a public repo after 60 days with no c
 - `down.sh`: `openshift-install destroy cluster` deletes only resources tagged with this cluster's ID, using `metadata.json` in the install folder. Keep that folder until destroy has finished.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
 - Nothing in these scripts deletes files except `rm ~/.sno-aws/current` (a one-line pointer file).
-- Workflows: `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes every install wait for your approval. The `> cluster/create.log` redirect keeps the kubeadmin password out of the public Actions log. `aws s3 rm` in SNO down runs only after destroy succeeded.
+- Workflows: `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes every install wait for your approval. The `> cluster/create.log` redirect keeps the kubeadmin password out of the public Actions log. `aws s3 rm` in SNO down runs only after destroy succeeded. The run key is masked in the log, lives only in the runner's temp folder, and the last step of SNO up deletes it even when the install fails.
 
 ## Teardown checklist
 - [ ] `./down.sh` ended with "Destroyed ..."
