@@ -20,6 +20,7 @@ jobs:
     environment: sno-lab-teardown  # no approval, so the hourly run can work; main only
     timeout-minutes: 50
     env:
+      BUCKET: ${{ vars.SNO_STATE_BUCKET }}
       STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
       OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
       MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '6' }}
@@ -41,6 +42,8 @@ jobs:
       - name: Decide whether to destroy
         id: check
         run: |
+          aws s3api head-bucket --bucket "$BUCKET" \
+            --expected-bucket-owner "$(aws sts get-caller-identity --query Account --output text)"   # fails if the bucket isn't yours
           if ! aws s3 cp "$STATE/created-at" created-at --only-show-errors 2>/dev/null; then
             echo "No cluster state in S3. Nothing to do."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
           fi

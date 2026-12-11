@@ -39,7 +39,10 @@ jobs:
 
       - name: Refuse if the state bucket is unreachable or a cluster may already be up
         run: |
-          aws s3api head-bucket --bucket "$BUCKET"   # without the bucket, down could not find the cluster later
+          # Without the bucket, down could not find the cluster later. --expected-bucket-owner fails
+          # if a bucket with this name belongs to another AWS account.
+          aws s3api head-bucket --bucket "$BUCKET" \
+            --expected-bucket-owner "$(aws sts get-caller-identity --query Account --output text)"
           if aws s3 ls "$STATE/" >/dev/null 2>&1; then
             echo "Cluster state already in S3. Run 'SNO down' first."; exit 1
           fi
