@@ -11,8 +11,8 @@
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
           "token.actions.githubusercontent.com:sub": [
-            "repo:dwinchell/lab-openshift:environment:sno-lab",
-            "repo:dwinchell/lab-openshift:environment:sno-lab-teardown"
+            "repo:dwinchell@2573466/lab-openshift@1492017807:environment:sno-lab",
+            "repo:dwinchell@2573466/lab-openshift@1492017807:environment:sno-lab-teardown"
           ]
         }
       }
