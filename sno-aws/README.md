@@ -110,7 +110,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
    echo "$BUCKET"   # this name goes in the SNO_STATE_BUCKET variable in step 6
    ```
    Both workflows also check that the bucket belongs to your account before using it.
-3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. Its `<ACCOUNT_ID>` placeholder is filled in a temporary copy, so the file in the repo keeps the placeholder:
+3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. GitHub identifies the repo by name plus its numeric owner and repo IDs (`dwinchell@2573466/lab-openshift@1492017807`), which it does for repos made after July 15, 2026; a fork or a renamed repo has different IDs and needs its own. Its `<ACCOUNT_ID>` placeholder is filled in a temporary copy, so the file in the repo keeps the placeholder:
    ```
    ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
    sed "s/<ACCOUNT_ID>/$ACCOUNT_ID/" sno-aws/github-actions/trust-policy.json > /tmp/trust-policy.json
