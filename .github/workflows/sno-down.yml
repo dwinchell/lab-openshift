@@ -62,10 +62,10 @@ jobs:
         if: steps.check.outputs.go == 'true'
         run: |
           aws s3 sync "$STATE/" cluster --only-show-errors
+          INFRA_ID=$(jq -r .infraID cluster/metadata.json)   # read now: destroy deletes metadata.json when it finishes
           ./openshift-install destroy cluster --dir cluster > destroy.log 2>&1 \
             || { aws s3 cp destroy.log "$STATE/destroy.log" --only-show-errors
                  echo "Destroy failed; log saved as current/destroy.log. Re-run this workflow."; exit 1; }
-          INFRA_ID=$(jq -r .infraID cluster/metadata.json)
           aws s3 rm "$STATE/" --recursive --only-show-errors   # only after destroy succeeded
           LEFT=$(aws resourcegroupstaggingapi get-resources \
             --tag-filters "Key=kubernetes.io/cluster/$INFRA_ID,Values=owned" \
