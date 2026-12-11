@@ -1,0 +1,65 @@
+# Destroys the SNO lab cluster. Run it by hand any time. It also runs every hour
+# and destroys the cluster only if it is older than SNO_MAX_HOURS.
+name: SNO down
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: sno-lab
+  cancel-in-progress: false
+
+jobs:
+  down:
+    runs-on: ubuntu-latest
+    environment: sno-lab-teardown  # no approval, so the hourly run can work; main only
+    timeout-minutes: 50
+    env:
+      STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
+      OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
+      MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '6' }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true     # keep the account ID out of the public log
+
+      - name: Decide whether to destroy
+        id: check
+        run: |
+          if ! aws s3 cp "$STATE/created-at" created-at --only-show-errors 2>/dev/null; then
+            echo "No cluster state in S3. Nothing to do."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          AGE=$(( ($(date +%s) - $(cat created-at)) / 3600 ))
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$AGE" -lt "$MAX_HOURS" ]; then
+            echo "Cluster is ${AGE}h old; limit is ${MAX_HOURS}h. Leaving it up."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "Destroying cluster (${AGE}h old)."; echo "go=true" >> "$GITHUB_OUTPUT"
+
+      - name: Download openshift-install and check its checksum
+        if: steps.check.outputs.go == 'true'
+        run: |
+          MIRROR=https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/$OCP_VERSION
+          curl -fsSLO "$MIRROR/openshift-install-linux.tar.gz"
+          curl -fsSL "$MIRROR/sha256sum.txt" | grep ' openshift-install-linux.tar.gz$' | sha256sum -c -
+          tar -xzf openshift-install-linux.tar.gz openshift-install
+
+      - name: Destroy cluster, then delete its state from S3
+        if: steps.check.outputs.go == 'true'
+        run: |
+          aws s3 sync "$STATE/" cluster --only-show-errors
+          ./openshift-install destroy cluster --dir cluster > destroy.log 2>&1 \
+            || { aws s3 cp destroy.log "$STATE/destroy.log" --only-show-errors
+                 echo "Destroy failed; log saved as current/destroy.log. Re-run this workflow."; exit 1; }
+          INFRA_ID=$(jq -r .infraID cluster/metadata.json)
+          aws s3 rm "$STATE/" --recursive --only-show-errors   # only after destroy succeeded
+          LEFT=$(aws resourcegroupstaggingapi get-resources \
+            --tag-filters "Key=kubernetes.io/cluster/$INFRA_ID,Values=owned" \
+            --query 'length(ResourceTagMappingList)')
+          echo "Destroyed $INFRA_ID. Resources still tagged for it: $LEFT (this count can lag a few minutes)."
