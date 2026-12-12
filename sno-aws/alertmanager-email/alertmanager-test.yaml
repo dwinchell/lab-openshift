@@ -39,8 +39,6 @@ route:
   routes:
   - matchers: ['alertname = Watchdog']       # always firing by design; don't email it
     receiver: 'null'
-  - matchers: ['alertname = InfoInhibitor']
-    receiver: 'null'
   - matchers: ['severity = info']
     receiver: 'null'
   - matchers: ['severity = critical']

@@ -1,8 +1,9 @@
 # Alertmanager email alerts: lab test
 
 For the personal SNO lab only (cluster setup is in [`..`](../README.md)). Nothing here has been run against a cluster yet.
-Checked locally on 2026-12-11 with Alertmanager v0.35.1 and Mailpit v1.34.1: test 1 gave the expected
-DNS failure, test 2 delivered both test emails to Mailpit.
+Checked on 2026-12-11 without Kubernetes, by running the Alertmanager v0.35.1 and Mailpit v1.34.1 binaries
+locally with this config: `amtool check-config` passed, test 1 gave the expected DNS failure, and test 2
+delivered both test emails to Mailpit. The manifests and `oc` commands haven't run anywhere yet.
 
 Files:
 - `alertmanager-test.yaml`: full Alertmanager config (email-critical, email-warning, null routes, default inhibit rules).
