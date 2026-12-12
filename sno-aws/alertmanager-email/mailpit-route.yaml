@@ -1,0 +1,11 @@
+# OPTIONAL. Puts the Mailpit web UI on a public HTTPS URL with NO login.
+# Anyone with the URL can read the caught alert emails. `oc port-forward` (README) avoids this.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: mailpit
+  namespace: mailpit
+spec:
+  to: {kind: Service, name: mailpit}
+  port: {targetPort: http}
+  tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}

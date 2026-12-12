@@ -3,3 +3,6 @@ install-config.yaml
 auth/
 metadata.json
 .openshift_install*
+
+# Backup of the cluster's real Alertmanager config (alertmanager-email README step 0)
+alertmanager.original.yaml

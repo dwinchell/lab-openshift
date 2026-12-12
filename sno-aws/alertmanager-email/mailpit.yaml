@@ -1,0 +1,57 @@
+# Mailpit: catches every email sent to it and shows it in a web UI. Sends nothing onward.
+# Runs under OpenShift's default restricted-v2 SCC (random non-root UID); no extra permissions.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mailpit
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailpit
+  namespace: mailpit
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mailpit}
+  template:
+    metadata:
+      labels: {app: mailpit}
+    spec:
+      containers:
+      - name: mailpit
+        image: docker.io/axllent/mailpit:v1.34.1
+        env:
+        - name: MP_DATABASE                  # on an emptyDir, so mail is gone when the pod goes
+          value: /data/mailpit.db
+        ports:
+        - {name: smtp, containerPort: 1025}
+        - {name: http, containerPort: 8025}
+        readinessProbe:
+          httpGet: {path: /readyz, port: http}
+        livenessProbe:
+          httpGet: {path: /livez, port: http}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 128Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          capabilities: {drop: [ALL]}
+          seccompProfile: {type: RuntimeDefault}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+  namespace: mailpit
+spec:
+  selector: {app: mailpit}
+  ports:
+  - {name: smtp, port: 1025, targetPort: smtp}
+  - {name: http, port: 8025, targetPort: http}

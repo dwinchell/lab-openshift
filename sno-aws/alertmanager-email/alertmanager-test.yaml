@@ -1,0 +1,48 @@
+# Test Alertmanager config for the lab cluster. Replaces the whole alertmanager.yaml
+# in secret/alertmanager-main (openshift-monitoring). Back up the original first (README step 0).
+#
+# Test 1 (sanity): smtp_smarthost points at a host that can't exist (.invalid never resolves).
+# Test 2 (Mailpit): change only the smtp_smarthost line (README step 2).
+global:
+  resolve_timeout: 5m
+  http_config:
+    proxy_from_environment: true             # kept from the OpenShift default
+  smtp_smarthost: smtp.invalid:587           # TEST 1. Test 2: mailpit.mailpit.svc:1025
+  smtp_from: alertmanager@example.com        # placeholder
+  smtp_require_tls: false                    # TEST ONLY. A real mail server: true, plus smtp_auth_username/smtp_auth_password_file
+
+inhibit_rules:                               # same as the OpenShift default
+- source_matchers: ['severity = critical']
+  target_matchers: ['severity =~ warning|info']
+  equal: [namespace, alertname]
+- source_matchers: ['severity = warning']
+  target_matchers: ['severity = info']
+  equal: [namespace, alertname]
+
+receivers:
+- name: 'null'
+- name: email-critical
+  email_configs:
+  - to: oncall@example.com                   # placeholder
+    send_resolved: true
+- name: email-warning
+  email_configs:
+  - to: team@example.com                     # placeholder
+    send_resolved: true
+
+route:
+  receiver: email-warning
+  group_by: [namespace, alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+  - matchers: ['alertname = Watchdog']       # always firing by design; don't email it
+    receiver: 'null'
+  - matchers: ['alertname = InfoInhibitor']
+    receiver: 'null'
+  - matchers: ['severity = info']
+    receiver: 'null'
+  - matchers: ['severity = critical']
+    receiver: email-critical
+    repeat_interval: 4h
