@@ -4,7 +4,7 @@ name: SNO down
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '19 * * * *'
 
 permissions:
   id-token: write
