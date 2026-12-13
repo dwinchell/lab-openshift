@@ -1,10 +1,8 @@
-# Destroys the SNO lab cluster. Run it by hand any time. It also runs every hour
-# and destroys the cluster only if it is older than SNO_MAX_HOURS.
+# Destroys the SNO lab cluster and clears the AWS teardown timer. Manual only:
+# the automatic teardown is the AWS timer that SNO up sets (see sno-aws/aws-teardown).
 name: SNO down
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '19 * * * *'
 
 permissions:
   id-token: write
@@ -17,13 +15,12 @@ concurrency:
 jobs:
   down:
     runs-on: ubuntu-latest
-    environment: sno-lab-teardown  # no approval, so the hourly run can work; main only
+    environment: sno-lab-teardown  # no approval needed to tear down; main only
     timeout-minutes: 50
     env:
       BUCKET: ${{ vars.SNO_STATE_BUCKET }}
       STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
       OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
-      MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '6' }}
       CI_USER: sno-installer-ci
     steps:
       - uses: aws-actions/configure-aws-credentials@v6
@@ -47,11 +44,7 @@ jobs:
           if ! aws s3 cp "$STATE/created-at" created-at --only-show-errors 2>/dev/null; then
             echo "No cluster state in S3. Nothing to do."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          AGE=$(( ($(date +%s) - $(cat created-at)) / 3600 ))
-          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$AGE" -lt "$MAX_HOURS" ]; then
-            echo "Cluster is ${AGE}h old; limit is ${MAX_HOURS}h. Leaving it up."; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "Destroying cluster (${AGE}h old)."; echo "go=true" >> "$GITHUB_OUTPUT"
+          echo "Destroying cluster ($(( ($(date +%s) - $(cat created-at)) / 3600 ))h old)."; echo "go=true" >> "$GITHUB_OUTPUT"
 
       - name: Download openshift-install and check its checksum
         if: steps.check.outputs.go == 'true'
@@ -74,3 +67,12 @@ jobs:
             --tag-filters "Key=kubernetes.io/cluster/$INFRA_ID,Values=owned" \
             --query 'length(ResourceTagMappingList)')
           echo "Destroyed $INFRA_ID. Resources still tagged for it: $LEFT (this count can lag a few minutes)."
+
+      - name: Clear the AWS teardown timer
+        if: success()
+        run: |
+          if aws scheduler delete-schedule --name sno-lab-teardown 2>/dev/null; then
+            echo "Teardown timer cleared."
+          else
+            echo "No teardown timer was set."
+          fi
