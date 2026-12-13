@@ -147,6 +147,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
 7. Set up the teardown timer. In the same CloudShell session as step 3 (so `ACCOUNT_ID` is set), with your bucket name from step 2:
    ```
    BUCKET=<your bucket name>
+   echo "bucket=$BUCKET account=${ACCOUNT_ID:+set}"   # both must be filled in before going on
    sed "s/<ACCOUNT_ID>/$ACCOUNT_ID/" sno-aws/aws-teardown/build-trust.json > /tmp/build-trust.json
    sed "s/<ACCOUNT_ID>/$ACCOUNT_ID/" sno-aws/aws-teardown/scheduler-trust.json > /tmp/scheduler-trust.json
    sed "s/<BUCKET>/$BUCKET/" sno-aws/aws-teardown/build-policy.json > /tmp/build-policy.json

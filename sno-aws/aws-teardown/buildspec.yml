@@ -10,9 +10,14 @@ phases:
     commands:
       - |
         set -euo pipefail
+        [ -n "${BUCKET:-}" ] || { echo "BUCKET is not set on the CodeBuild project. See README setup step 7."; false; }
         STATE="s3://$BUCKET/current"
-        if ! aws s3 cp "$STATE/created-at" created-at --only-show-errors 2>/dev/null; then
+        # Only a missing object means no cluster; any other error (wrong bucket, access denied) fails the build.
+        if ! OUT=$(aws s3api head-object --bucket "$BUCKET" --key current/created-at 2>&1); then
+          grep -qE '\(404\)|Not Found' <<<"$OUT" || { echo "Can't read the cluster state: $OUT"; false; }
           echo "No cluster state in S3. Nothing to do."
+        elif ! aws s3 cp "$STATE/created-at" created-at --only-show-errors; then
+          false
         elif [ -n "${EXPECT_CREATED_AT:-}" ] && [ "$EXPECT_CREATED_AT" != "$(cat created-at)" ]; then
           echo "The cluster in S3 is not the one this timer was set for. Leaving it up."
         else
