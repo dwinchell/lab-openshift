@@ -10,11 +10,12 @@ ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 WHEN=$(date -u -d "@$AT" +%Y-%m-%dT%H:%M:%S)
 
 # The build only destroys the cluster whose created-at matches, so a rebuilt cluster is left alone.
+# Scheduler's universal target takes the StartBuild parameters in PascalCase, like the AWS SDKs.
 INPUT=$(jq -nc --arg c "$CREATED_AT" --arg v "${OCP_VERSION:-stable}" '{
-  projectName: "sno-lab-teardown",
-  environmentVariablesOverride: [
-    {name: "EXPECT_CREATED_AT", value: $c, type: "PLAINTEXT"},
-    {name: "OCP_VERSION", value: $v, type: "PLAINTEXT"}]}')
+  ProjectName: "sno-lab-teardown",
+  EnvironmentVariablesOverride: [
+    {Name: "EXPECT_CREATED_AT", Value: $c, Type: "PLAINTEXT"},
+    {Name: "OCP_VERSION", Value: $v, Type: "PLAINTEXT"}]}')
 TARGET=$(jq -nc --arg role "arn:aws:iam::$ACCOUNT:role/sno-lab-teardown-scheduler" --arg input "$INPUT" \
   '{Arn: "arn:aws:scheduler:::aws-sdk:codebuild:startBuild", RoleArn: $role, Input: $input}')
 
