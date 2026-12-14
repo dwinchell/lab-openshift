@@ -1,10 +1,12 @@
-# Runs ./sno-aws/lab-ctl.sh up <duration>. Waits for your approval in the sno-lab environment.
+# Runs ./sno-aws/lab-ctl.sh up <duration>: installs a real cluster (about 45 minutes) and starts billing.
+# Waits for your approval in the sno-lab environment. The kubeadmin password never reaches this
+# public log: login details go to your private state bucket.
 name: Lab up
 on:
   workflow_dispatch:
     inputs:
       duration:
-        description: Destroy it after this long, e.g. 30m or 4h
+        description: Destroy it after this long, e.g. 4h. At least 2h, since the install takes about 45 minutes
         required: true
         default: 4h
 
@@ -20,7 +22,14 @@ jobs:
   up:
     runs-on: ubuntu-latest
     environment: sno-lab  # you approve each run; main only
-    timeout-minutes: 10
+    timeout-minutes: 110
+    env:
+      OCP_VERSION: ${{ vars.OCP_VERSION || 'stable-4.22' }}  # a mirror folder: stable-4.22, or an exact 4.22.x
+      BUCKET: ${{ vars.SNO_STATE_BUCKET }}
+      CI_USER: sno-installer-ci   # IAM user whose key the installer uses; this workflow deletes every key on it
+    defaults:
+      run:
+        shell: bash   # adds -o pipefail, so a failed command in a pipe fails the step
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,6 +39,82 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
           mask-aws-account-id: true     # keep the account ID out of the public log
-      - run: ./sno-aws/lab-ctl.sh up "$DURATION"
+          role-duration-seconds: 7200   # the steps after the install still need the role; it must allow 2 h
+
+      - name: Check the state bucket is yours
+        run: |
+          # --expected-bucket-owner fails if a bucket with this name belongs to another AWS account.
+          aws s3api head-bucket --bucket "$BUCKET" \
+            --expected-bucket-owner "$(aws sts get-caller-identity --query Account --output text)"
+
+      - name: Download openshift-install and oc, and check their checksums
+        run: |
+          MIRROR=https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/$OCP_VERSION
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP/bin"
+          curl -fsSLO "$MIRROR/openshift-install-linux.tar.gz"
+          curl -fsSLO "$MIRROR/openshift-client-linux.tar.gz"
+          curl -fsSL "$MIRROR/sha256sum.txt" | grep -E ' openshift-(install|client)-linux.tar.gz$' | sha256sum -c -
+          tar -xzf openshift-install-linux.tar.gz openshift-install
+          tar -xzf openshift-client-linux.tar.gz oc
+          rm -f ./*.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          ./openshift-install version | head -1
+
+      - name: Write the install config from the secret
+        env:
+          INSTALL_CONFIG: ${{ secrets.SNO_INSTALL_CONFIG }}
+        run: printf '%s\n' "$INSTALL_CONFIG" > "$RUNNER_TEMP/install-config.yaml"
+
+      - name: Delete stray keys on the CI user (left by a run that was cancelled mid-way)
+        run: |
+          for K in $(aws iam list-access-keys --user-name "$CI_USER" --query 'AccessKeyMetadata[].AccessKeyId' --output text); do
+            aws iam delete-access-key --user-name "$CI_USER" --access-key-id "$K"; echo "Deleted stray key $K"
+          done
+
+      # The installer accepts only fixed access keys, not the temporary ones from OIDC,
+      # so this run makes a key for the CI user and deletes it again at the end.
+      - name: Make an access key for this run
+        run: |
+          read -r ID SECRET < <(aws iam create-access-key --user-name "$CI_USER" \
+            --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
+          [ -n "$SECRET" ] || { echo "Could not make a key for $CI_USER."; exit 1; }
+          echo "::add-mask::$SECRET"
+          printf '%s %s\n' "$ID" "$SECRET" > "$RUNNER_TEMP/run-key"   # runner temp is wiped after the job
+          echo "Made key $ID for $CI_USER."
+
+      - name: lab-ctl.sh up (lines mentioning the password are left out of this log)
         env:
           DURATION: ${{ inputs.duration }}
+          LAB_INSTALL_CONFIG: ${{ runner.temp }}/install-config.yaml
+        run: |
+          read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY < "$RUNNER_TEMP/run-key"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+          unset AWS_SESSION_TOKEN   # only this step uses the run key; later steps use the OIDC role
+          for i in 1 2 3 4 5 6; do aws sts get-caller-identity >/dev/null 2>&1 && break; sleep 10; done   # new keys take a few seconds to work
+          ./sno-aws/lab-ctl.sh up "$DURATION" 2>&1 | sed -u '/[Pp]assword/d'
+
+      - name: Save login details and the install log to the state bucket
+        if: always()
+        run: |
+          for DIR in "$HOME"/.sno-aws/lab-*; do
+            [ -d "$DIR" ] || continue
+            LAB=$(basename "$DIR")
+            [ -d "$DIR/auth" ] && aws s3 cp "$DIR/auth" "s3://$BUCKET/$LAB/auth" --recursive --only-show-errors
+            [ -f "$DIR/.openshift_install.log" ] && aws s3 cp "$DIR/.openshift_install.log" "s3://$BUCKET/$LAB/" --only-show-errors
+            echo "Saved to s3://<state bucket>/$LAB/"
+          done
+
+      - name: Remove the cluster's copy of the run key
+        if: success()
+        run: |
+          # In Mint mode the cluster made its own IAM users during install and no longer needs
+          # this key. Red Hat documents deleting this secret after install on AWS.
+          oc --kubeconfig "$(ls -d "$HOME"/.sno-aws/lab-*/auth/kubeconfig)" -n kube-system delete secret aws-creds
+
+      - name: Delete the run key (runs even if anything above failed)
+        if: always()
+        run: |
+          for K in $(aws iam list-access-keys --user-name "$CI_USER" --query 'AccessKeyMetadata[].AccessKeyId' --output text); do
+            aws iam delete-access-key --user-name "$CI_USER" --access-key-id "$K"; echo "Deleted key $K"
+          done
+          rm -f "$RUNNER_TEMP/run-key"

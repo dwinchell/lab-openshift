@@ -104,7 +104,27 @@ Four manual workflows in `.github/workflows/` each run one `lab-ctl.sh` command,
 | Lab destroy-in | `lab-ctl.sh destroy-in <duration> [lab]` | `sno-lab`: waits for your approval, since it can keep a lab running longer |
 | Lab destroy | `lab-ctl.sh destroy <lab>`, or `--expired` | `sno-lab-teardown` |
 
-`lab-ctl.sh` now installs a real cluster, but the workflows aren't ready for that yet: the runner has no `openshift-install`, no install config and no installer access keys, and Lab up stops after 10 minutes. Until that's done, Lab check and Lab destroy-in work; Lab up and Lab destroy stop with "openshift-install isn't on your PATH" before touching anything.
+Lab up and Lab destroy download `openshift-install` from Red Hat's mirror and check it against the published checksum. The version is the `OCP_VERSION` repository variable, a folder under `mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/`: `stable-4.22` if unset, or an exact release like `4.22.3`. Leave it on 4.22 rather than `stable`, which can move to a new major version.
+
+What Lab up does, in order:
+1. Checks the `SNO_STATE_BUCKET` bucket belongs to your account, and downloads `openshift-install` and `oc`.
+2. Writes the install config from the `SNO_INSTALL_CONFIG` secret.
+3. Makes an access key for the `sno-installer-ci` user, because the installer won't take OIDC's temporary credentials.
+4. Runs `lab-ctl.sh up <duration>` with that key. Lines with "password" are left out of the log, since the repo is public.
+5. Copies the lab's `auth/` folder (kubeconfig and kubeadmin password) and install log to `s3://<state bucket>/<lab>/`, even if the install failed.
+6. Deletes the cluster's `aws-creds` secret, its copy of the key, as Red Hat documents for Mint mode.
+7. Deletes every key on `sno-installer-ci`, even if a step failed or you cancelled the run.
+
+Lab destroy runs `openshift-install destroy cluster` as the role. Lab destroy-in retags every resource of a lab, which needs each service's own tag permission; the role's `openshift-installer` policy has them. Neither touches the state bucket: delete an old lab's folder there with `aws s3 rm s3://<state bucket>/<lab>/ --recursive` when you like.
+
+Pick a duration of at least 2 hours. The install takes about 45 minutes, and the cleaner deletes a lab once its time is up, even mid-install.
+
+Getting the login details after Lab up (on your machine, with your own AWS credentials):
+```
+aws s3 cp s3://<state bucket>/<lab>/auth ~/.sno-aws/<lab>/auth --recursive
+export KUBECONFIG=~/.sno-aws/<lab>/auth/kubeconfig
+```
+The console is `https://console-openshift-console.apps.<lab>.<baseDomain>`; the user is `kubeadmin` and the password is in `auth/kubeadmin-password`.
 
 ### One-time setup (run in CloudShell, inside the `lab-openshift` clone)
 If you set up the old SNO workflows, steps 1, 2, 4 and 5 are already done: only step 3 is new.
@@ -124,7 +144,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
    ```
    aws iam create-role --role-name sno-lab-github --assume-role-policy-document file:///tmp/trust-policy.json
    ```
-3. Give the role what `lab-ctl.sh` needs, and nothing else: list and retag resources, create and tag `lab-*` queues and topics in us-east-1, and delete them only when tagged `lab-app=lab-openshift`:
+3. Let the role list and retag resources by tag (the installer policies below cover the rest):
    ```
    aws iam put-role-policy --role-name sno-lab-github --policy-name lab-ctl --policy-document file://sno-aws/github-actions/lab-ctl-policy.json
    ```
@@ -133,7 +153,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
    - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so Lab check and Lab destroy run without waiting.
 5. Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it. Leave the `AWS_REGION` variable unset or `us-east-1`: the policy allows only that region.
 
-Keep the role's `openshift-installer` and `ci-run-keys` policies, and the `sno-installer-ci` user: `lab-ctl.sh` will need them once it builds a real cluster. The state bucket, the `SNO_INSTALL_CONFIG` secret and the `SNO_STATE_BUCKET` variable were for the old SNO workflows.
+The role also needs the `openshift-installer` and `ci-run-keys` policies, and the role's maximum session must be 2 hours (Lab up asks for that long, since the steps after the install still use it). The `sno-installer-ci` user needs the `openshift-installer` policy. Lab up also uses the state bucket, the `SNO_INSTALL_CONFIG` secret (your filled-in install config, with the `LAB_*` placeholders left in) and the `SNO_STATE_BUCKET` variable. If you set up the old SNO workflows, these are all in place.
 
 ### Using it
 Actions > Lab up > Run workflow, enter a duration, then approve the run. Lab check shows what's there; the cleaner on the reminder-light server (below) deletes it once it expires, or run Lab destroy.
@@ -206,7 +226,8 @@ See what it did: `journalctl -u lab-cleaner --since today` on the server. Run it
 - `lab-cleaner/lab-cleaner-policy.json`: EC2 and load balancer deletes need the `lab-app=lab-openshift` tag; IAM and S3 deletes need a name starting `lab-`; Route 53 record changes need names containing `.lab-`. `route53:DeleteHostedZone` is the one delete on any resource.
 - The only file `lab-ctl.sh` deletes is the temporary folder it made for `metadata.json`, after a successful destroy.
 - Workflows: each is one `lab-ctl.sh` call. `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes Lab up and Lab destroy-in wait for your approval. Inputs reach the script through environment variables, never pasted into the shell command, so an input can't run code.
-- `github-actions/lab-ctl-policy.json`: the role can create only `lab-*` queues and topics, and delete only those tagged `lab-app=lab-openshift`.
+- `github-actions/lab-ctl-policy.json`: list and retag resources through the Tagging API. Everything else the role does comes from the `openshift-installer` and `ci-run-keys` policies.
+- Lab up: `sed -u '/[Pp]assword/d'` keeps the kubeadmin password out of the public log. The key it makes is masked, kept in the runner's temp folder, and deleted by an `if: always()` step.
 
 ## Teardown checklist
 - [ ] `./lab-ctl.sh destroy <lab>` ended with "Destroyed <lab>."

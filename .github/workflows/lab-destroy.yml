@@ -19,7 +19,9 @@ jobs:
   destroy:
     runs-on: ubuntu-latest
     environment: sno-lab-teardown  # no approval needed to delete; main only
-    timeout-minutes: 15
+    timeout-minutes: 50
+    env:
+      OCP_VERSION: ${{ vars.OCP_VERSION || 'stable-4.22' }}  # same installer as Lab up
     steps:
       - uses: actions/checkout@v5
         with:
@@ -29,6 +31,17 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
           mask-aws-account-id: true     # keep the account ID out of the public log
+
+      - name: Download openshift-install and check its checksum
+        run: |
+          MIRROR=https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/$OCP_VERSION
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP/bin"
+          curl -fsSLO "$MIRROR/openshift-install-linux.tar.gz"
+          curl -fsSL "$MIRROR/sha256sum.txt" | grep ' openshift-install-linux.tar.gz$' | sha256sum -c -
+          tar -xzf openshift-install-linux.tar.gz openshift-install
+          rm -f openshift-install-linux.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - run: ./sno-aws/lab-ctl.sh destroy "$LAB"
         env:
           LAB: ${{ inputs.lab }}
