@@ -95,9 +95,10 @@ cmd_up() {
   for p in LAB_ID LAB_CREATED_AT LAB_DESTROY_AFTER; do
     grep -q "$p" "$CONFIG" || die "$CONFIG has no $p placeholder. See install-config.example.yaml."
   done
-  # One lab at a time, so a forgotten cluster can't quietly double the bill.
-  existing=$(resources_json | labs_tsv | cut -f1)
-  [ -z "$existing" ] || die "A lab already exists: $(echo $existing). Destroy it first."
+  # One lab at a time, so a forgotten cluster can't quietly double the bill. An expired lab doesn't
+  # count: the cleaner is tearing it down, and AWS can list its deleted resources for hours.
+  existing=$(resources_json | labs_tsv | awk -F'\t' -v now="$(now)" '$3 == "?" || $3 > now {print $1}')
+  [ -z "$existing" ] || die "A lab that hasn't expired exists: $(echo $existing). Destroy it first."
 
   aws sts get-caller-identity --query Arn --output text   # shows which AWS account you are about to spend in
   created=$(now)

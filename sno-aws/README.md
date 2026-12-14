@@ -173,7 +173,7 @@ Keep the AWS Budget alert.
 ```
 Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only when more than one lab exists. Region is `AWS_REGION`, default `us-east-1`. The install config is `~/.sno-aws/install-config.yaml`, or `LAB_INSTALL_CONFIG`. Needs `openshift-install` (for `up` and `destroy`), GNU `date`, `jq` and `openssl`.
 
-- One lab at a time: `up` refuses to start while any lab exists.
+- One lab at a time: `up` refuses to start while a lab that hasn't expired exists, or one with no expiry tag. An expired lab doesn't block it, because AWS can keep listing its deleted resources for hours. While such leftovers are listed, `destroy-in` and Lab destroy-in need the new lab's id.
 - The install folder is `~/.sno-aws/<lab>`. `destroy` doesn't need it: it rebuilds the installer's `metadata.json` from the tags and runs `openshift-install destroy cluster`, so a lab can be torn down from any machine, even after a failed install.
 - If `up` fails, everything it made is already tagged, so it's torn down at its expiry like any other lab, or right away with `destroy`.
 - AWS makes a default security group with every VPC and doesn't tag it, and `destroy` has to clear its rules before it can delete the VPC. So after the install, pass or fail, `up` tags the lab VPC's default group too. A Lab up cancelled mid-install skips that step, and the cleaner then leaves the VPC: tear that lab down with `destroy` from your machine.
