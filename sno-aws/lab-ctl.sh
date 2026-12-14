@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tags lab resources with an expiry, then shows, extends or destroys them by those tags.
+# Tags lab resources with an expiry, then shows them, reschedules their destroy time, or destroys them.
 # First pass: "up" makes free stand-in resources (an SQS queue and an SNS topic), not a cluster.
 #
-#   ./lab-ctl.sh up <duration>              make a lab that expires <duration> from now
-#   ./lab-ctl.sh check                      list labs and when each expires
-#   ./lab-ctl.sh extend <duration> [lab]    set a lab to expire <duration> from now
-#   ./lab-ctl.sh destroy <lab>              delete one lab's resources
-#   ./lab-ctl.sh destroy --expired          delete every lab past its expiry (the cleanup run)
+#   ./lab-ctl.sh up <duration>               make a lab that expires <duration> from now
+#   ./lab-ctl.sh check                       list labs and when each expires
+#   ./lab-ctl.sh destroy-in <duration> [lab] set a lab to expire <duration> from now (later or sooner)
+#   ./lab-ctl.sh destroy <lab>               delete one lab's resources
+#   ./lab-ctl.sh destroy --expired           delete every lab past its expiry (the cleanup run)
 #
 # <duration> is minutes or hours: 30m, 4h. [lab] can be left out when only one lab exists.
 # Tags on every resource:
@@ -75,7 +75,7 @@ cmd_check() {
   echo "(Deleted resources can still be listed for a few minutes.)"
 }
 
-cmd_extend() {
+cmd_destroy_in() {
   local expires lab arns failed
   expires=$(expiry_from_now "${1:-}")
   lab=$(pick_lab "${2:-}")
@@ -120,7 +120,7 @@ cmd_destroy() {
   fi
   t_now=$(date -u +%s)
   while IFS=$'\t' read -r lab expires; do
-    # A lab with no expiry tag is left alone; tag it with extend to put it under cleanup.
+    # A lab with no expiry tag is left alone; tag it with destroy-in to put it under cleanup.
     [ "$expires" = "?" ] && { echo "$lab has no expiry tag; left it."; continue; }
     [ "$(date -u -d "$expires" +%s)" -le "$t_now" ] || continue
     found=1
@@ -133,7 +133,7 @@ cmd_destroy() {
 case "${1:-}" in
   up)      shift; cmd_up "$@" ;;
   check)   shift; cmd_check ;;
-  extend)  shift; cmd_extend "$@" ;;
+  destroy-in) shift; cmd_destroy_in "$@" ;;
   destroy) shift; cmd_destroy "$@" ;;
   *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
