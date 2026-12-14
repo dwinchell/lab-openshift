@@ -44,15 +44,17 @@ resources_json() {
 # One line per lab: lab-id <tab> created-at <tab> destroy-after <tab> resource count.
 # A lab's expiry is the one on its VPC. Resources the cluster makes later (volumes, load balancers)
 # copy the tags it was installed with, so they can carry an old time after destroy-in.
-# With no VPC (a failed install), the latest time on any of its resources counts.
+# With no VPC (a failed install, or a teardown that got partway), the earliest time on any of its
+# resources counts. AWS can keep listing deleted resources with their old tags, which destroy-in
+# can't change, so the earliest time is the one destroy-in can always move sooner.
 labs_tsv() {
   jq -r '[.ResourceTagMappingList[] | (.Tags | from_entries) as $t |
       {arn: .ResourceARN, lab: ($t["lab-id"] // "?"),
        created: ($t["lab-created-at"] // "?"), expires: ($t["lab-destroy-after"] // "?")}]
     | group_by(.lab)[]
     | ([.[] | select(.arn | test(":vpc/")) | .expires] | first) as $vpc
-    | ([.[] | .expires | select(. != "?")] | max) as $latest
-    | [.[0].lab, ([.[] | .created | select(. != "?")] | min // "?"), ($vpc // $latest // "?"), length]
+    | ([.[] | .expires | select(. != "?")] | min) as $earliest
+    | [.[0].lab, ([.[] | .created | select(. != "?")] | min // "?"), ($vpc // $earliest // "?"), length]
     | @tsv'
 }
 
