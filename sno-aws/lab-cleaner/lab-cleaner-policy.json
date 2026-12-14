@@ -2,22 +2,127 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "FindLabResources",
+      "Sid": "ReadOnlyLookups",
       "Effect": "Allow",
-      "Action": "tag:GetResources",
+      "Action": [
+        "tag:GetResources",
+        "ec2:Describe*",
+        "elasticloadbalancing:Describe*",
+        "iam:GetInstanceProfile",
+        "iam:GetRole",
+        "iam:GetUser",
+        "iam:ListAccessKeys",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListInstanceProfilesForRole",
+        "iam:ListRolePolicies",
+        "iam:ListRoles",
+        "iam:ListUserPolicies",
+        "iam:ListUsers",
+        "route53:GetHostedZone",
+        "route53:ListHostedZonesByName",
+        "route53:ListResourceRecordSets"
+      ],
       "Resource": "*"
     },
     {
-      "Sid": "DeleteExpiredStandIns",
+      "Sid": "DeleteLabEc2",
       "Effect": "Allow",
-      "Action": ["sqs:DeleteQueue", "sns:DeleteTopic"],
-      "Resource": [
-        "arn:aws:sqs:us-east-1:*:lab-*",
-        "arn:aws:sns:us-east-1:*:lab-*"
+      "Action": [
+        "ec2:DeleteDhcpOptions",
+        "ec2:DeleteInternetGateway",
+        "ec2:DeleteNatGateway",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DeletePlacementGroup",
+        "ec2:DeleteRouteTable",
+        "ec2:DeleteSecurityGroup",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteSubnet",
+        "ec2:DeleteVolume",
+        "ec2:DeleteVpc",
+        "ec2:DeleteVpcEndpoints",
+        "ec2:DeregisterImage",
+        "ec2:DetachInternetGateway",
+        "ec2:DisassociateRouteTable",
+        "ec2:ReleaseAddress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupIngress",
+        "ec2:TerminateInstances"
       ],
+      "Resource": "*",
       "Condition": {
         "StringEquals": { "aws:ResourceTag/lab-app": "lab-openshift" }
       }
+    },
+    {
+      "Sid": "TagSnapshotsBeforeDeletingTheirImage",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1::snapshot/*",
+      "Condition": {
+        "StringEquals": { "aws:RequestTag/lab-app": "lab-openshift" }
+      }
+    },
+    {
+      "Sid": "DeleteLabLoadBalancers",
+      "Effect": "Allow",
+      "Action": [
+        "elasticloadbalancing:DeleteListener",
+        "elasticloadbalancing:DeleteLoadBalancer",
+        "elasticloadbalancing:DeleteTargetGroup"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/lab-app": "lab-openshift" }
+      }
+    },
+    {
+      "Sid": "DeleteLabIam",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeleteAccessKey",
+        "iam:DeleteInstanceProfile",
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:DeleteUser",
+        "iam:DeleteUserPolicy",
+        "iam:DetachRolePolicy",
+        "iam:RemoveRoleFromInstanceProfile"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/lab-*",
+        "arn:aws:iam::*:instance-profile/lab-*",
+        "arn:aws:iam::*:user/lab-*"
+      ]
+    },
+    {
+      "Sid": "DeleteLabBuckets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:DeleteBucket",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion",
+        "s3:ListBucket",
+        "s3:ListBucketVersions"
+      ],
+      "Resource": [
+        "arn:aws:s3:::lab-*",
+        "arn:aws:s3:::lab-*/*"
+      ]
+    },
+    {
+      "Sid": "DeleteLabDnsRecords",
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "*",
+      "Condition": {
+        "ForAllValues:StringLike": { "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["*.lab-*"] }
+      }
+    },
+    {
+      "Sid": "DeleteLabPrivateZones",
+      "Effect": "Allow",
+      "Action": "route53:DeleteHostedZone",
+      "Resource": "*"
     }
   ]
 }
