@@ -177,11 +177,45 @@ Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only w
 - A lab without a `lab-destroy-after` tag is never deleted by `--expired`.
 - AWS can keep listing a deleted resource for a few minutes, so `check` right after `destroy` may still show it, and a second `destroy` may report a delete error for it.
 
+### Automatic cleanup on the reminder-light server
+Every 15 minutes a systemd timer on the reminder-light server runs `lab-ctl.sh destroy --expired`. (Fedora's cloud image has no cron daemon; a systemd timer does the same job and logs to the journal.) The files are in `lab-cleaner/`.
+
+What it can do (`lab-cleaner/lab-cleaner-policy.json`, added to the server's instance role):
+- `tag:GetResources`, which only lists tags. AWS doesn't let this one be narrowed.
+- `sqs:DeleteQueue` and `sns:DeleteTopic`, only in us-east-1, only on names starting `lab-`, and only when the resource is tagged `lab-app=lab-openshift`.
+
+It can't create, retag or read anything else. It runs as its own user, `lab-cleaner`, with no shell and no write access outside `/var/lib/lab-cleaner`. `install.sh` installs `lab-ctl.sh` from a commit id you give it, so the code that deletes things changes only when you run it again.
+
+Set it up (once):
+
+1. In CloudShell, add the policy to the server's role:
+   ```
+   aws iam put-role-policy --role-name reminder-light-instance --policy-name lab-cleaner --policy-document file://lab-cleaner/lab-cleaner-policy.json
+   ```
+2. Open a shell on the server: `aws ssm start-session --region us-east-1 --target <instance id>`.
+3. On the server, with the commit id from GitHub (the full 40 characters):
+   ```
+   REF=<commit id>
+   ```
+   ```
+   curl -fsSLo /tmp/lab-cleaner-install.sh https://raw.githubusercontent.com/dwinchell/lab-openshift/$REF/sno-aws/lab-cleaner/install.sh
+   ```
+   ```
+   sudo bash /tmp/lab-cleaner-install.sh $REF
+   ```
+
+See what it did: `journalctl -u lab-cleaner --since today` on the server. Run it now: `sudo systemctl start lab-cleaner`.
+
+- reminder-light's Terraform doesn't know about any of this. `terraform apply` leaves the extra policy alone, but if it replaces the instance, the timer is gone: run step 3 again.
+- When it starts deleting real clusters, the policy grows. Until then it can't touch a cluster.
+- Remove it: on the server `sudo systemctl disable --now lab-cleaner.timer`, and in CloudShell `aws iam delete-role-policy --role-name reminder-light-instance --policy-name lab-cleaner`.
+
 ## Lines that matter for safety
 - `up.sh`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first. It refuses to run if `~/.sno-aws/current` exists (a cluster may still be up).
 - `down.sh`: `openshift-install destroy cluster` deletes only resources tagged with this cluster's ID, using `metadata.json` in the install folder. Keep that folder until destroy has finished.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
 - `lab-ctl.sh`: `delete_arn` is the only place that deletes, and it only gets ARNs that carry `lab-app=lab-openshift`. `up` creates only an SQS queue and an SNS topic.
+- `lab-cleaner/lab-cleaner-policy.json`: the only deletes it allows are SQS queues and SNS topics named `lab-*` and tagged `lab-app=lab-openshift`.
 - Nothing in these scripts deletes files except `rm ~/.sno-aws/current` (a one-line pointer file).
 - Workflows: `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes every install wait for your approval. The `> cluster/create.log` redirect keeps the kubeadmin password out of the public Actions log. `aws s3 rm` in SNO down runs only after destroy succeeded. The run key is masked in the log, lives only in the runner's temp folder, and the last step of SNO up deletes it even when the install fails.
 
