@@ -23,12 +23,7 @@ jobs:
       STATE: s3://${{ vars.SNO_STATE_BUCKET }}/current
       OCP_VERSION: ${{ vars.OCP_VERSION || 'stable' }}
       CI_USER: sno-installer-ci   # IAM user whose key the installer uses; this workflow deletes every key on it
-      MAX_HOURS: ${{ vars.SNO_MAX_HOURS || '6' }}
     steps:
-      - uses: actions/checkout@v5   # only for sno-aws/aws-teardown/set-timer.sh
-        with:
-          persist-credentials: false
-
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
@@ -67,7 +62,7 @@ jobs:
         run: |
           mkdir cluster
           printf '%s\n' "$INSTALL_CONFIG" > cluster/install-config.yaml
-          date +%s > cluster/created-at   # the teardown timer counts from this and checks it before destroying
+          date +%s > cluster/created-at   # SNO down looks for this file to know a cluster's state is saved
 
       # The installer accepts only fixed access keys, not the temporary ones from OIDC,
       # so this run makes a key for the CI user and deletes it again after install.
@@ -102,16 +97,6 @@ jobs:
         run: |
           if [ -f cluster/metadata.json ]; then
             aws s3 sync cluster "$STATE/" --only-show-errors
-          fi
-
-      - name: Set the AWS teardown timer (runs even if create failed, so a half-built cluster goes too)
-        if: always()
-        run: |
-          # An AWS schedule starts the sno-lab-teardown CodeBuild project at created-at + MAX_HOURS.
-          # It lives in AWS, so it fires even if GitHub never runs anything again. Snooze moves it.
-          if [ -f cluster/metadata.json ]; then
-            CREATED=$(cat cluster/created-at)
-            bash sno-aws/aws-teardown/set-timer.sh "$(( CREATED + MAX_HOURS * 3600 ))" "$CREATED"
           fi
 
       - name: Delete the run key (runs even if anything above failed)
