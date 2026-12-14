@@ -115,7 +115,7 @@ cmd_destroy() {
   local rows t_now lab expires failed=0 found=0
   rows=$(list_resources)
   if [ "$1" != --expired ]; then
-    cut -f2 <<<"$rows" | grep -qxF "$1" || die "No resources found for $1."
+    cut -f2 <<<"$rows" | grep -qxF -- "$1" || die "No resources found for $1."
     destroy_lab "$1"; return
   fi
   t_now=$(date -u +%s)

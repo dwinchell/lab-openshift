@@ -1,0 +1,34 @@
+# Runs ./sno-aws/lab-ctl.sh destroy <lab>, or destroy --expired.
+name: Lab destroy
+on:
+  workflow_dispatch:
+    inputs:
+      lab:
+        description: Lab id, or --expired for every lab past its expiry
+        required: true
+
+permissions:
+  id-token: write   # lets the job get short-lived AWS credentials via OIDC; grants nothing in GitHub
+  contents: read
+
+concurrency:
+  group: sno-lab    # lab changes never run at the same time
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    runs-on: ubuntu-latest
+    environment: sno-lab-teardown  # no approval needed to delete; main only
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true     # keep the account ID out of the public log
+      - run: ./sno-aws/lab-ctl.sh destroy "$LAB"
+        env:
+          LAB: ${{ inputs.lab }}
