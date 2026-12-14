@@ -1,5 +1,4 @@
-# Destroys the SNO lab cluster and clears the AWS teardown timer. Manual only:
-# the automatic teardown is the AWS timer that SNO up sets (see sno-aws/aws-teardown).
+# Destroys the SNO lab cluster. Manual only: nothing tears the cluster down automatically.
 name: SNO down
 on:
   workflow_dispatch:
@@ -67,12 +66,3 @@ jobs:
             --tag-filters "Key=kubernetes.io/cluster/$INFRA_ID,Values=owned" \
             --query 'length(ResourceTagMappingList)')
           echo "Destroyed $INFRA_ID. Resources still tagged for it: $LEFT (this count can lag a few minutes)."
-
-      - name: Clear the AWS teardown timer
-        if: success()
-        run: |
-          if aws scheduler delete-schedule --name sno-lab-teardown 2>/dev/null; then
-            echo "Teardown timer cleared."
-          else
-            echo "No teardown timer was set."
-          fi
