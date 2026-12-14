@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Tags lab resources with an expiry, then shows them, reschedules their destroy time, or destroys them.
-# First pass: "up" makes free stand-in resources (an SQS queue and an SNS topic), not a cluster.
+# Single Node OpenShift labs on AWS, each tagged with when it should be destroyed.
 #
-#   ./lab-ctl.sh up <duration>               make a lab that expires <duration> from now
+#   ./lab-ctl.sh up <duration>               install a cluster that expires <duration> from now (~45 min)
 #   ./lab-ctl.sh check                       list labs and when each expires
 #   ./lab-ctl.sh destroy-in <duration> [lab] set a lab to expire <duration> from now (later or sooner)
-#   ./lab-ctl.sh destroy <lab>               delete one lab's resources
-#   ./lab-ctl.sh destroy --expired           delete every lab past its expiry (the cleanup run)
+#   ./lab-ctl.sh destroy <lab>               tear one lab down
+#   ./lab-ctl.sh destroy --expired           tear down every lab past its expiry (the cleanup run)
 #
 # <duration> is minutes or hours: 30m, 4h. [lab] can be left out when only one lab exists.
 # Tags on every resource:
@@ -15,9 +14,11 @@ set -euo pipefail
 
 APP=lab-openshift
 export AWS_REGION=${AWS_REGION:-us-east-1}
+CONFIG=${LAB_INSTALL_CONFIG:-$HOME/.sno-aws/install-config.yaml}  # your copy of install-config.example.yaml
 
 die() { echo "$*" >&2; exit 1; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+need() { command -v "$1" >/dev/null || die "$1 isn't on your PATH."; }
 
 # "30m" or "4h" -> the UTC time that far from now
 expiry_from_now() {
@@ -27,105 +28,166 @@ expiry_from_now() {
   date -u -d "+$n $unit" +%Y-%m-%dT%H:%M:%SZ
 }
 
-# Every resource tagged for this app, one line each: ARN <tab> lab-id <tab> created-at <tab> destroy-after
-list_resources() {
-  aws resourcegroupstaggingapi get-resources --tag-filters "Key=lab-app,Values=$APP" --output json |
-    jq -r '.ResourceTagMappingList[] | (.Tags | from_entries) as $t |
-      [.ResourceARN, $t["lab-id"] // "?", $t["lab-created-at"] // "?", $t["lab-destroy-after"] // "?"] | @tsv'
+# Every resource tagged for this app, as the Tagging API's JSON
+resources_json() {
+  aws resourcegroupstaggingapi get-resources --tag-filters "Key=lab-app,Values=$APP" --output json
+}
+
+# One line per lab: lab-id <tab> created-at <tab> destroy-after <tab> resource count.
+# A lab's expiry is the one on its VPC. Resources the cluster makes later (volumes, load balancers)
+# copy the tags it was installed with, so they can carry an old time after destroy-in.
+# With no VPC (a failed install), the latest time on any of its resources counts.
+labs_tsv() {
+  jq -r '[.ResourceTagMappingList[] | (.Tags | from_entries) as $t |
+      {arn: .ResourceARN, lab: ($t["lab-id"] // "?"),
+       created: ($t["lab-created-at"] // "?"), expires: ($t["lab-destroy-after"] // "?")}]
+    | group_by(.lab)[]
+    | ([.[] | select(.arn | test(":vpc/")) | .expires] | first) as $vpc
+    | ([.[] | .expires | select(. != "?")] | max) as $latest
+    | [.[0].lab, ([.[] | .created | select(. != "?")] | min // "?"), ($vpc // $latest // "?"), length]
+    | @tsv'
+}
+
+# ARNs of one lab's resources
+lab_arns() {
+  jq -r --arg lab "$1" '.ResourceTagMappingList[]
+    | select((.Tags | from_entries)["lab-id"] == $lab) | .ResourceARN'
 }
 
 # The lab named, or the only lab there is
 pick_lab() {
   if [ -n "${1:-}" ]; then echo "$1"; return; fi
-  local labs; labs=$(list_resources | cut -f2 | sort -u)
+  local labs; labs=$(resources_json | labs_tsv | cut -f1)
   [ -n "$labs" ] || die "No labs found."
   [ "$(wc -l <<<"$labs")" -eq 1 ] || die "More than one lab; name one: $(echo $labs)"
   echo "$labs"
 }
 
 cmd_up() {
-  local expires lab created
+  local expires created lab dir existing p
   expires=$(expiry_from_now "${1:-}")
+  need openshift-install
+  [ -f "$CONFIG" ] || die "No install config at $CONFIG. Copy install-config.example.yaml there and fill it in."
+  for p in LAB_ID LAB_CREATED_AT LAB_DESTROY_AFTER; do
+    grep -q "$p" "$CONFIG" || die "$CONFIG has no $p placeholder. See install-config.example.yaml."
+  done
+  # One lab at a time, so a forgotten cluster can't quietly double the bill.
+  existing=$(resources_json | labs_tsv | cut -f1)
+  [ -z "$existing" ] || die "A lab already exists: $(echo $existing). Destroy it first."
+
+  aws sts get-caller-identity --query Arn --output text   # shows which AWS account you are about to spend in
   created=$(now)
   lab=lab-$(date -u +%m%d%H%M)-$(openssl rand -hex 2)
-  aws sqs create-queue --queue-name "$lab" --query QueueUrl --output text \
-    --tags "lab-app=$APP,lab-id=$lab,lab-created-at=$created,lab-destroy-after=$expires" >/dev/null
-  aws sns create-topic --name "$lab" --query TopicArn --output text \
-    --tags "Key=lab-app,Value=$APP" "Key=lab-id,Value=$lab" \
-           "Key=lab-created-at,Value=$created" "Key=lab-destroy-after,Value=$expires" >/dev/null
-  echo "Made $lab (an SQS queue and an SNS topic). Expires $expires."
+  dir=$HOME/.sno-aws/$lab
+  mkdir -p "$dir"
+  # The cluster is named after the lab, and the installer puts the tags on everything it makes.
+  # The installer consumes (deletes) this filled-in copy.
+  sed -e "s/LAB_ID/$lab/g" -e "s/LAB_CREATED_AT/$created/g" -e "s/LAB_DESTROY_AFTER/$expires/g" \
+    "$CONFIG" > "$dir/install-config.yaml"
+
+  echo "Installing $lab (about 45 minutes). It expires $expires."
+  # THE line that starts billing.
+  if ! openshift-install create cluster --dir "$dir" --log-level=info; then
+    die "Install of $lab failed. Its resources are tagged, so it is torn down at $expires, or now with: $0 destroy $lab"
+  fi
+  echo "Up: $lab, expires $expires."
+  echo "export KUBECONFIG=$dir/auth/kubeconfig"
+  echo "kubeadmin password: $dir/auth/kubeadmin-password"
 }
 
 cmd_check() {
-  local rows; rows=$(list_resources)
-  [ -n "$rows" ] || { echo "No labs found."; return; }
-  local t_now; t_now=$(date -u +%s)
-  # One line per lab: id, created, expires, time left, resource count
+  local labs t_now lab created expires count left secs
+  labs=$(resources_json | labs_tsv)
+  [ -n "$labs" ] || { echo "No labs found."; return; }
+  t_now=$(date -u +%s)
   printf '%-22s %-21s %-21s %-12s %s\n' LAB CREATED EXPIRES LEFT RESOURCES
-  cut -f2- <<<"$rows" | sort | uniq -c | while read -r count lab created expires; do
-    local left=EXPIRED
+  while IFS=$'\t' read -r lab created expires count; do
+    left="no expiry"
     if [ "$expires" != "?" ]; then
-      local secs=$(( $(date -u -d "$expires" +%s) - t_now ))
+      left=EXPIRED
+      secs=$(( $(date -u -d "$expires" +%s) - t_now ))
       [ "$secs" -gt 0 ] && left="$((secs / 3600))h $((secs % 3600 / 60))m"
-    else
-      left="no expiry"
     fi
     printf '%-22s %-21s %-21s %-12s %s\n' "$lab" "$created" "$expires" "$left" "$count"
-  done
+  done <<<"$labs"
   echo "(Deleted resources can still be listed for a few minutes.)"
 }
 
-cmd_destroy_in() {
-  local expires lab arns failed
-  expires=$(expiry_from_now "${1:-}")
-  lab=$(pick_lab "${2:-}")
-  arns=$(list_resources | awk -F'\t' -v l="$lab" '$2 == l {print $1}')
-  [ -n "$arns" ] || die "No resources found for $lab."
-  # shellcheck disable=SC2086  # one argument per ARN
-  failed=$(aws resourcegroupstaggingapi tag-resources --resource-arn-list $arns \
+# Sets lab-destroy-after on up to 20 ARNs (the Tagging API's limit per call)
+retag() {
+  local expires=$1 failed; shift
+  failed=$(aws resourcegroupstaggingapi tag-resources --resource-arn-list "$@" \
     --tags "lab-destroy-after=$expires" --output json | jq -c '.FailedResourcesMap // {}')
   [ "$failed" = "{}" ] || die "Some resources weren't retagged: $failed"
+}
+
+cmd_destroy_in() {
+  local expires lab arns arn batch=()
+  expires=$(expiry_from_now "${1:-}")
+  lab=$(pick_lab "${2:-}")
+  arns=$(resources_json | lab_arns "$lab")
+  [ -n "$arns" ] || die "No resources found for $lab."
+  while read -r arn; do
+    batch+=("$arn")
+    [ "${#batch[@]}" -lt 20 ] || { retag "$expires" "${batch[@]}"; batch=(); }
+  done <<<"$arns"
+  [ "${#batch[@]}" -eq 0 ] || retag "$expires" "${batch[@]}"
   echo "$lab now expires $expires."
 }
 
-# Deletes one resource by ARN. Only the stand-in types are known so far.
-delete_arn() {
-  local arn=$1 service name account
-  IFS=: read -r _ _ service _ account name <<<"$arn"
-  case "$service" in
-    sqs) aws sqs delete-queue --queue-url "https://sqs.$AWS_REGION.amazonaws.com/$account/$name" || return 1 ;;
-    sns) aws sns delete-topic --topic-arn "$arn" || return 1 ;;
-    *)   echo "  Don't know how to delete $arn; left it."; return 1 ;;
-  esac
-  echo "  Deleted $arn"
-}
-
+# Tears one lab down with openshift-install. The installer's own metadata.json isn't needed:
+# it is rebuilt from the tags, so this works from any machine, even after a failed install.
 destroy_lab() {
-  local lab=$1 arn arns failed=0
-  arns=$(list_resources | awk -F'\t' -v l="$lab" '$2 == l {print $1}')
-  echo "Destroying $lab:"
-  for arn in $arns; do
-    delete_arn "$arn" || failed=1
-  done
-  return $failed
+  local lab=$1 json=$2 infra cluster_id dir
+  need openshift-install
+  infra=$(jq -r --arg lab "$lab" '[.ResourceTagMappingList[] | (.Tags | from_entries)
+      | select(.["lab-id"] == $lab) | keys[] | capture("^kubernetes\\.io/cluster/(?<id>.+)$").id]
+      | unique | .[]' <<<"$json")
+  cluster_id=$(jq -r --arg lab "$lab" '[.ResourceTagMappingList[] | (.Tags | from_entries)
+      | select(.["lab-id"] == $lab) | .openshiftClusterID // empty] | unique | .[]' <<<"$json")
+  if [ "$(wc -w <<<"$infra")" -ne 1 ]; then
+    echo "Can't tell which cluster $lab is (cluster ids found: ${infra:-none}); left it." >&2
+    return 1
+  fi
+  [ "$(wc -w <<<"$cluster_id")" -le 1 ] || cluster_id=""
+
+  echo "Destroying $lab (cluster $infra):"
+  dir=$(mktemp -d)
+  # The installer deletes every resource that carries any one of these tags. Each belongs only to this lab.
+  jq -n --arg lab "$lab" --arg infra "$infra" --arg cid "$cluster_id" --arg region "$AWS_REGION" '{
+    clusterName: $lab, clusterID: $cid, infraID: $infra,
+    aws: {region: $region, clusterDomain: "", identifier: ([
+      {"lab-id": $lab},
+      {("kubernetes.io/cluster/" + $infra): "owned"},
+      {("sigs.k8s.io/cluster-api-provider-aws/cluster/" + $infra): "owned"}
+    ] + (if $cid == "" then [] else [{openshiftClusterID: $cid}] end))}}' > "$dir/metadata.json"
+  # THE line that stops billing. Safe to re-run if it fails partway.
+  if ! openshift-install destroy cluster --dir "$dir" --log-level=info </dev/null; then
+    echo "Destroy of $lab failed; run it again. Its log is in $dir." >&2
+    return 1
+  fi
+  rm -rf -- "$dir"
+  echo "Destroyed $lab."
 }
 
 cmd_destroy() {
   [ -n "${1:-}" ] || die "Name a lab, or use --expired."
-  local rows t_now lab expires failed=0 found=0
-  rows=$(list_resources)
+  local json labs t_now lab expires failed=0 found=0
+  json=$(resources_json)
+  labs=$(labs_tsv <<<"$json")
   if [ "$1" != --expired ]; then
-    cut -f2 <<<"$rows" | grep -qxF -- "$1" || die "No resources found for $1."
-    destroy_lab "$1"; return
+    cut -f1 <<<"$labs" | grep -qxF -- "$1" || die "No resources found for $1."
+    destroy_lab "$1" "$json"; return
   fi
   t_now=$(date -u +%s)
-  while IFS=$'\t' read -r lab expires; do
+  while IFS=$'\t' read -r lab _ expires _; do
+    [ -n "$lab" ] || continue
     # A lab with no expiry tag is left alone; tag it with destroy-in to put it under cleanup.
     [ "$expires" = "?" ] && { echo "$lab has no expiry tag; left it."; continue; }
     [ "$(date -u -d "$expires" +%s)" -le "$t_now" ] || continue
     found=1
-    destroy_lab "$lab" || failed=1
-  done < <(cut -f2,4 <<<"$rows" | sort -u | grep -v '^$')
+    destroy_lab "$lab" "$json" || failed=1
+  done <<<"$labs"
   [ "$found" = 1 ] || echo "Nothing has expired."
   return $failed
 }
@@ -135,5 +197,5 @@ case "${1:-}" in
   check)   shift; cmd_check ;;
   destroy-in) shift; cmd_destroy_in "$@" ;;
   destroy) shift; cmd_destroy "$@" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
