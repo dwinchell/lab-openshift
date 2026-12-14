@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "FindLabResources",
+      "Effect": "Allow",
+      "Action": "tag:GetResources",
+      "Resource": "*"
+    },
+    {
+      "Sid": "DeleteExpiredStandIns",
+      "Effect": "Allow",
+      "Action": ["sqs:DeleteQueue", "sns:DeleteTopic"],
+      "Resource": [
+        "arn:aws:sqs:us-east-1:*:lab-*",
+        "arn:aws:sns:us-east-1:*:lab-*"
+      ],
+      "Condition": {
+        "StringEquals": { "aws:ResourceTag/lab-app": "lab-openshift" }
+      }
+    }
+  ]
+}
