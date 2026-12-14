@@ -28,9 +28,17 @@ expiry_from_now() {
   date -u -d "+$n $unit" +%Y-%m-%dT%H:%M:%SZ
 }
 
-# Every resource tagged for this app, as the Tagging API's JSON
+# Every resource tagged for this app, as the Tagging API's JSON.
+# The Tagging API keeps listing a deleted VPC endpoint for many hours, which made a destroyed lab
+# look alive. So VPC endpoints count only while EC2 still has them.
 resources_json() {
-  aws resourcegroupstaggingapi get-resources --tag-filters "Key=lab-app,Values=$APP" --output json
+  local json live
+  json=$(aws resourcegroupstaggingapi get-resources --tag-filters "Key=lab-app,Values=$APP" --output json) || return
+  live=$(aws ec2 describe-vpc-endpoints --filters "Name=tag:lab-app,Values=$APP" \
+    --query 'VpcEndpoints[?State!=`deleted`].VpcEndpointId' --output json) || return
+  jq --argjson live "$live" '.ResourceTagMappingList |= map(select(
+      (.ResourceARN | test(":vpc-endpoint/") | not)
+      or ((.ResourceARN | split("/") | last) as $id | $live | any(. == $id))))' <<<"$json"
 }
 
 # One line per lab: lab-id <tab> created-at <tab> destroy-after <tab> resource count.
