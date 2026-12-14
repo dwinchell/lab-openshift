@@ -129,13 +129,7 @@ Your AWS account ID never goes in this repo. The commands below fill it in at ru
    - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so Lab check and Lab destroy run without waiting.
 5. Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it. Leave the `AWS_REGION` variable unset or `us-east-1`: the policy allows only that region.
 
-Left over from the old SNO workflows, and unused by these: the role's `openshift-installer` and `ci-run-keys` policies, the `sno-installer-ci` user, the state bucket, the `SNO_INSTALL_CONFIG` secret and the `SNO_STATE_BUCKET` variable. For least privilege, remove the two role policies now:
-```
-aws iam delete-role-policy --role-name sno-lab-github --policy-name openshift-installer
-```
-```
-aws iam delete-role-policy --role-name sno-lab-github --policy-name ci-run-keys
-```
+Keep the role's `openshift-installer` and `ci-run-keys` policies, and the `sno-installer-ci` user: `lab-ctl.sh` will need them once it builds a real cluster. The state bucket, the `SNO_INSTALL_CONFIG` secret and the `SNO_STATE_BUCKET` variable were for the old SNO workflows.
 
 ### Using it
 Actions > Lab up > Run workflow, enter a duration, then approve the run. Lab check shows what's there; the cleaner on the reminder-light server (below) deletes it once it expires, or run Lab destroy.
