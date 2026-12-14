@@ -176,6 +176,7 @@ Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only w
 - One lab at a time: `up` refuses to start while any lab exists.
 - The install folder is `~/.sno-aws/<lab>`. `destroy` doesn't need it: it rebuilds the installer's `metadata.json` from the tags and runs `openshift-install destroy cluster`, so a lab can be torn down from any machine, even after a failed install.
 - If `up` fails, everything it made is already tagged, so it's torn down at its expiry like any other lab, or right away with `destroy`.
+- AWS makes a default security group with every VPC and doesn't tag it, and `destroy` has to clear its rules before it can delete the VPC. So after the install, pass or fail, `up` tags the lab VPC's default group too. A Lab up cancelled mid-install skips that step, and the cleaner then leaves the VPC: tear that lab down with `destroy` from your machine.
 - A lab's expiry is the one on its VPC. Things the cluster creates after a `destroy-in` copy the tags it was installed with, so they can carry an older time; the VPC's time wins. A failed install with no VPC uses the latest time on any of its resources.
 - `check`, `destroy-in` and `destroy` find labs only through the `lab-app` tag (Resource Groups Tagging API).
 - A lab without a `lab-destroy-after` tag is never torn down by `--expired`.
@@ -221,6 +222,7 @@ See what it did: `journalctl -u lab-cleaner --since today` on the server. Run it
 
 ## Lines that matter for safety
 - `lab-ctl.sh up`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first, and it refuses to run while any lab exists.
+- `lab-ctl.sh up`, `tag_default_sg`: the one tag it adds by hand, on the default security group of the one VPC tagged with the new lab's id. If it finds more than one such VPC, it tags nothing.
 - `lab-ctl.sh destroy`: `openshift-install destroy cluster` is the only thing that deletes. The `metadata.json` it gets tells it to delete resources carrying any of: `lab-id=<lab>`, `kubernetes.io/cluster/<infra id>=owned`, `sigs.k8s.io/cluster-api-provider-aws/cluster/<infra id>=owned`, or the cluster's `openshiftClusterID`. All four belong to that one lab. The infra id comes from the lab's own tags, and if it finds none or more than one, it stops.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
 - `lab-cleaner/lab-cleaner-policy.json`: EC2 and load balancer deletes need the `lab-app=lab-openshift` tag; IAM and S3 deletes need a name starting `lab-`; Route 53 record changes need names containing `.lab-`. `route53:DeleteHostedZone` is the one delete on any resource.

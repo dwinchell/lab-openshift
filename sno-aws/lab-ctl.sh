@@ -63,6 +63,22 @@ pick_lab() {
   echo "$labs"
 }
 
+# AWS makes a default security group with every VPC, and nothing tags it. destroy has to clear
+# its rules before it can delete the VPC, and the cleaner may only touch lab-tagged resources,
+# so tag the lab VPC's default group too. A failed install with no VPC has nothing to tag.
+tag_default_sg() {
+  local lab=$1 created=$2 expires=$3 vpc sg
+  vpc=$(aws ec2 describe-vpcs --filters "Name=tag:lab-id,Values=$lab" --query 'Vpcs[].VpcId' --output text) || return 0
+  [ -n "$vpc" ] && [ "$vpc" != None ] || return 0
+  [ "$(wc -w <<<"$vpc")" -eq 1 ] || { echo "More than one VPC tagged $lab; left their default groups untagged." >&2; return 0; }
+  sg=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$vpc" "Name=group-name,Values=default" \
+    --query 'SecurityGroups[].GroupId' --output text) || return 0
+  [ -n "$sg" ] && [ "$sg" != None ] || return 0
+  aws ec2 create-tags --resources "$sg" --tags "Key=lab-app,Value=$APP" "Key=lab-id,Value=$lab" \
+    "Key=lab-created-at,Value=$created" "Key=lab-destroy-after,Value=$expires" \
+    || echo "Couldn't tag $sg, the default security group of $vpc. The cleaner can't finish this lab: destroy it with $0 destroy $lab" >&2
+}
+
 cmd_up() {
   local expires created lab dir existing p
   expires=$(expiry_from_now "${1:-}")
@@ -87,9 +103,10 @@ cmd_up() {
 
   echo "Installing $lab (about 45 minutes). It expires $expires."
   # THE line that starts billing.
-  if ! openshift-install create cluster --dir "$dir" --log-level=info; then
-    die "Install of $lab failed. Its resources are tagged, so it is torn down at $expires, or now with: $0 destroy $lab"
-  fi
+  local ok=yes
+  openshift-install create cluster --dir "$dir" --log-level=info || ok=
+  tag_default_sg "$lab" "$created" "$expires"
+  [ -n "$ok" ] || die "Install of $lab failed. Its resources are tagged, so it is torn down at $expires, or now with: $0 destroy $lab"
   echo "Up: $lab, expires $expires."
   echo "export KUBECONFIG=$dir/auth/kubeconfig"
   echo "kubeadmin password: $dir/auth/kubeadmin-password"
