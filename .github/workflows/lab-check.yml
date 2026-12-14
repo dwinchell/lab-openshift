@@ -1,0 +1,24 @@
+# Runs ./sno-aws/lab-ctl.sh check: lists labs and when each expires. Changes nothing.
+name: Lab check
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets the job get short-lived AWS credentials via OIDC; grants nothing in GitHub
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    environment: sno-lab-teardown  # no approval; main only
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true     # keep the account ID out of the public log
+      - run: ./sno-aws/lab-ctl.sh check

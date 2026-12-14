@@ -1,0 +1,39 @@
+# Runs ./sno-aws/lab-ctl.sh destroy-in <duration> [lab]. It can keep a lab running longer,
+# so it waits for your approval in the sno-lab environment.
+name: Lab destroy-in
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Destroy this long from now, e.g. 30m or 4h (sooner or later than before)
+        required: true
+      lab:
+        description: Lab id. Leave empty when only one lab exists
+        required: false
+
+permissions:
+  id-token: write   # lets the job get short-lived AWS credentials via OIDC; grants nothing in GitHub
+  contents: read
+
+concurrency:
+  group: sno-lab    # lab changes never run at the same time
+  cancel-in-progress: false
+
+jobs:
+  destroy-in:
+    runs-on: ubuntu-latest
+    environment: sno-lab  # you approve each run; main only
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          mask-aws-account-id: true     # keep the account ID out of the public log
+      - run: ./sno-aws/lab-ctl.sh destroy-in "$DURATION" ${LAB:+"$LAB"}
+        env:
+          DURATION: ${{ inputs.duration }}
+          LAB: ${{ inputs.lab }}

@@ -91,71 +91,56 @@ Logging in after `up.sh`:
 - **`oc` login:** `export KUBECONFIG=$(cat ~/.sno-aws/current)/auth/kubeconfig`, then `oc whoami --show-console` prints the same URL.
 
 ## Running from GitHub Actions (no local machine needed)
-Two workflows in `.github/workflows/` do the same job as `up.sh` and `down.sh`:
-- **SNO up** (manual): waits for your approval, makes an access key for the `sno-installer-ci` user, installs the cluster with it, then deletes the key and the cluster's copy of it, and saves the install folder to a private S3 bucket under `current/`. The installer's output, which includes the kubeadmin password, goes to that bucket as `current/create.log`, never to the Actions log. This repo is public, so anyone can read its Actions logs.
-- **SNO down** (manual): deletes any key left on `sno-installer-ci` (from a cancelled run), restores the install folder from S3, runs `openshift-install destroy cluster`, and deletes `current/` only after destroy succeeds.
+Four manual workflows in `.github/workflows/` each run one `lab-ctl.sh` command, so Actions and your shell do exactly the same thing. They sign in to AWS as the `sno-lab-github` role through GitHub's OIDC, so no AWS keys are stored in GitHub.
 
-Nothing tears the cluster down automatically: run SNO down when you're done.
+| Workflow | Runs | Environment |
+|----------|------|-------------|
+| Lab up | `lab-ctl.sh up <duration>` | `sno-lab`: waits for your approval |
+| Lab check | `lab-ctl.sh check` | `sno-lab-teardown` |
+| Lab destroy-in | `lab-ctl.sh destroy-in <duration> [lab]` | `sno-lab`: waits for your approval, since it can keep a lab running longer |
+| Lab destroy | `lab-ctl.sh destroy <lab>`, or `--expired` | `sno-lab-teardown` |
 
-Use either the local scripts or the workflows for a given cluster, not both: they keep state in different places.
+For now they make and delete the stand-in SQS queue and SNS topic, like `lab-ctl.sh` itself. To install a real cluster, use `up.sh` and `down.sh`. The SNO up and SNO down workflows that installed one from Actions were removed; they are in this repo's history.
 
 ### One-time setup (run in CloudShell, inside the `lab-openshift` clone)
+If you set up the old SNO workflows, steps 1, 2, 4 and 5 are already done: only step 3 is new.
+
 Your AWS account ID never goes in this repo. The commands below fill it in at run time, and the role ARN, which contains it, is stored as a GitHub secret. The workflows also mask it in their logs.
 1. Let AWS trust GitHub's sign-in tokens:
    ```
    aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
    ```
-2. Create the state bucket with a random suffix. S3 bucket names are shared by every AWS account, so a fixed name written in this public repo could be created by someone else first. New S3 buckets block public access and are encrypted by default; check both in the S3 console.
-   ```
-   BUCKET=sno-lab-state-$(openssl rand -hex 4)
-   aws s3api create-bucket --bucket "$BUCKET" --region us-east-1
-   echo "$BUCKET"   # this name goes in the SNO_STATE_BUCKET variable in step 6
-   ```
-   Both workflows also check that the bucket belongs to your account before using it.
-3. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. GitHub identifies the repo by name plus its numeric owner and repo IDs (`dwinchell@2573466/lab-openshift@1492017807`), which it does for repos made after July 15, 2026; a fork or a renamed repo has different IDs and needs its own. Its `<ACCOUNT_ID>` placeholder is filled in a temporary copy, so the file in the repo keeps the placeholder:
+2. Create the role GitHub assumes. `github-actions/trust-policy.json` lets only this repo's `sno-lab` and `sno-lab-teardown` environments use it. GitHub identifies the repo by name plus its numeric owner and repo IDs (`dwinchell@2573466/lab-openshift@1492017807`); a fork or a renamed repo has different IDs and needs its own. Its `<ACCOUNT_ID>` placeholder is filled in a temporary copy:
    ```
    ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+   ```
+   ```
    sed "s/<ACCOUNT_ID>/$ACCOUNT_ID/" sno-aws/github-actions/trust-policy.json > /tmp/trust-policy.json
-   aws iam create-role --role-name sno-lab-github --max-session-duration 7200 \
-     --assume-role-policy-document file:///tmp/trust-policy.json
    ```
-   Then give it two inline policies. The first is Red Hat's installer list without the mint-mode statement, which the role uses to tear clusters down and read the state bucket. The second lets it make, list and delete access keys on `sno-installer-ci` only:
    ```
-   jq '.Statement |= map(select(.Sid != "IamMintMode"))' sno-aws/github-actions/installer-policy.json > /tmp/role-policy.json
-   aws iam put-role-policy --role-name sno-lab-github --policy-name openshift-installer \
-     --policy-document file:///tmp/role-policy.json
-   aws iam put-role-policy --role-name sno-lab-github --policy-name ci-run-keys \
-     --policy-document file://sno-aws/github-actions/ci-key-policy.json
+   aws iam create-role --role-name sno-lab-github --assume-role-policy-document file:///tmp/trust-policy.json
    ```
-   `installer-policy.json` holds the permissions from Red Hat's "Required AWS permissions for the IAM user" list (OpenShift 4.22 docs, "Configuring an AWS account"), one statement per doc group, including the mint-mode extras (`iam:CreateUser`, `iam:CreateAccessKey`) and the optional quota check. If you change `OCP_VERSION` to another release, compare the list in that version's docs.
-4. Create the user the installer runs as. It gets the same `openshift-installer` managed policy as `sno-installer` from local setup step 1 (create that policy first if you skipped local setup). Don't make keys for it yourself: each SNO up run makes one and deletes it, and both workflows delete any key they find on this user.
+3. Give the role what `lab-ctl.sh` needs, and nothing else: list and retag resources, create and tag `lab-*` queues and topics in us-east-1, and delete them only when tagged `lab-app=lab-openshift`:
    ```
-   aws iam create-user --user-name sno-installer-ci
-   aws iam attach-user-policy --user-name sno-installer-ci \
-     --policy-arn "arn:aws:iam::$ACCOUNT_ID:policy/openshift-installer"
+   aws iam put-role-policy --role-name sno-lab-github --policy-name lab-ctl --policy-document file://sno-aws/github-actions/lab-ctl-policy.json
    ```
-
-   Why a key per run: the installer only accepts fixed access keys, not the temporary credentials GitHub's OIDC sign-in gives, unless the cluster uses Manual mode. With `credentialsMode: Mint`, the cluster uses that key during install to create its own IAM users for each component. Once install finishes, the workflow deletes the `aws-creds` secret in `kube-system` (Red Hat documents removing it after install on AWS) and the key itself, so no long-lived key is stored in GitHub or the cluster. The cluster then can't make credentials for operators you add later, which doesn't matter for a lab that lives a few hours. Destroy deletes the component users too. This hasn't been tested yet.
-5. In GitHub, Settings > Environments:
+4. In GitHub, Settings > Environments:
    - `sno-lab`: add yourself as a required reviewer, and limit deployment branches to `main`.
-   - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so SNO down runs without waiting.
-6. Secrets and variables:
-   - Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it.
-   - Environment secret on `sno-lab` only, `SNO_INSTALL_CONFIG`: the whole filled-in install-config.yaml (it holds your pull secret, so teardown can't read it)
-   - Repository variables: `SNO_STATE_BUCKET`: the bucket name from step 2, just the name (e.g. `sno-lab-state-1a2b3c4d`), not an ARN or `s3://` path; optional `AWS_REGION` (default us-east-1), `OCP_VERSION` (default `stable`, the newest release; set `stable-4.22` to stay on the version that `installer-policy.json` was copied from, since a newer release may need different permissions)
+   - `sno-lab-teardown`: limit deployment branches to `main`; no reviewer, so Lab check and Lab destroy run without waiting.
+5. Repository secret `AWS_ROLE_ARN`: the output of `aws iam get-role --role-name sno-lab-github --query Role.Arn --output text`. Paste it into the secret only; don't commit it. Leave the `AWS_REGION` variable unset or `us-east-1`: the policy allows only that region.
+
+Left over from the old SNO workflows, and unused by these: the role's `openshift-installer` and `ci-run-keys` policies, the `sno-installer-ci` user, the state bucket, the `SNO_INSTALL_CONFIG` secret and the `SNO_STATE_BUCKET` variable. For least privilege, remove the two role policies now:
+```
+aws iam delete-role-policy --role-name sno-lab-github --policy-name openshift-installer
+```
+```
+aws iam delete-role-policy --role-name sno-lab-github --policy-name ci-run-keys
+```
 
 ### Using it
-Actions > SNO up > Run workflow, then approve the run. When it finishes, the login details are in the S3 bucket, not in the Actions log. From WSL Fedora or CloudShell, with `<bucket>` as your bucket:
-```
-aws s3 cp s3://<bucket>/current/create.log - | grep -E 'web-console|kubeadmin'   # console URL, then user kubeadmin and its password
-aws s3 cp s3://<bucket>/current/auth/kubeconfig ~/.sno-aws/kubeconfig              # for oc
-export KUBECONFIG=~/.sno-aws/kubeconfig && oc whoami --show-console
-```
-The console URL is `https://console-openshift-console.apps.<name>.<baseDomain>` and the user name is `kubeadmin`; the password is also at `current/auth/kubeadmin-password`. You can download either file in the S3 console instead. Expect a certificate warning in the browser (self-signed). The `sno-installer` user from local setup can read the bucket (Red Hat's list includes `s3:GetObject` on all buckets), and so can CloudShell.
+Actions > Lab up > Run workflow, enter a duration, then approve the run. Lab check shows what's there; the cleaner on the reminder-light server (below) deletes it once it expires, or run Lab destroy.
 
-When done: Actions > SNO down > Run workflow. Delete `~/.sno-aws/kubeconfig` afterwards; it stops working once the cluster is gone.
-
-Nothing tears the cluster down for you, so keep the AWS Budget alert.
+Keep the AWS Budget alert.
 
 ## lab-ctl.sh: expiry tags (first pass, stand-in resources)
 `lab-ctl.sh` tags everything a lab makes with when it expires, then lists labs, moves their destroy time later or sooner, or deletes them. For now `up` makes an SQS queue and an SNS topic (both free when idle) instead of a cluster, so the tagging and cleanup can be tested in minutes. It runs as whatever AWS user your shell has; a narrow IAM policy comes later.
@@ -217,7 +202,8 @@ See what it did: `journalctl -u lab-cleaner --since today` on the server. Run it
 - `lab-ctl.sh`: `delete_arn` is the only place that deletes, and it only gets ARNs that carry `lab-app=lab-openshift`. `up` creates only an SQS queue and an SNS topic.
 - `lab-cleaner/lab-cleaner-policy.json`: the only deletes it allows are SQS queues and SNS topics named `lab-*` and tagged `lab-app=lab-openshift`.
 - Nothing in these scripts deletes files except `rm ~/.sno-aws/current` (a one-line pointer file).
-- Workflows: `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes every install wait for your approval. The `> cluster/create.log` redirect keeps the kubeadmin password out of the public Actions log. `aws s3 rm` in SNO down runs only after destroy succeeded. The run key is masked in the log, lives only in the runner's temp folder, and the last step of SNO up deletes it even when the install fails.
+- Workflows: each is one `lab-ctl.sh` call. `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes Lab up and Lab destroy-in wait for your approval. Inputs reach the script through environment variables, never pasted into the shell command, so an input can't run code.
+- `github-actions/lab-ctl-policy.json`: the role can create only `lab-*` queues and topics, and delete only those tagged `lab-app=lab-openshift`.
 
 ## Teardown checklist
 - [ ] `./down.sh` ended with "Destroyed ..."
