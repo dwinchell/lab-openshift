@@ -138,11 +138,14 @@ cmd_check() {
   echo "(Deleted resources can still be listed for a few minutes.)"
 }
 
-# Sets lab-destroy-after on up to 20 ARNs (the Tagging API's limit per call)
+# Sets lab-destroy-after on up to 20 ARNs (the Tagging API's limit per call).
+# The Tagging API still lists resources the cluster already deleted, like the install's
+# bootstrap volume, so a "NotFound" failure is skipped; any other failure stops.
 retag() {
   local expires=$1 failed; shift
   failed=$(aws resourcegroupstaggingapi tag-resources --resource-arn-list "$@" \
-    --tags "lab-destroy-after=$expires" --output json | jq -c '.FailedResourcesMap // {}')
+    --tags "lab-destroy-after=$expires" --output json \
+    | jq -c '.FailedResourcesMap // {} | with_entries(select((.value.ErrorCode // "") | test("NotFound$") | not))')
   [ "$failed" = "{}" ] || die "Some resources weren't retagged: $failed"
 }
 
