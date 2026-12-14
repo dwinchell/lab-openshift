@@ -157,10 +157,31 @@ When done: Actions > SNO down > Run workflow. Delete `~/.sno-aws/kubeconfig` aft
 
 Nothing tears the cluster down for you, so keep the AWS Budget alert.
 
+## lab-ctl.sh: expiry tags (first pass, stand-in resources)
+`lab-ctl.sh` tags everything a lab makes with when it expires, then lists labs, moves their destroy time later or sooner, or deletes them. For now `up` makes an SQS queue and an SNS topic (both free when idle) instead of a cluster, so the tagging and cleanup can be tested in minutes. It runs as whatever AWS user your shell has; a narrow IAM policy comes later.
+
+Every resource gets four tags: `lab-app=lab-openshift`, `lab-id`, `lab-created-at` and `lab-destroy-after` (UTC, like `2026-12-14T04:43:34Z`).
+
+```
+./lab-ctl.sh up 5m                 # make a lab that expires in 5 minutes
+./lab-ctl.sh check                 # list labs, when each expires and time left
+./lab-ctl.sh destroy-in 4h         # destroy 4 hours from now, later or sooner than before
+./lab-ctl.sh destroy-in 1h         # e.g. cut an 8-hour lab down to 1 hour
+./lab-ctl.sh destroy --expired     # delete every lab past its expiry
+./lab-ctl.sh destroy lab-12140043-73d5
+```
+Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only when more than one lab exists. Region is `AWS_REGION`, default `us-east-1`. Needs GNU `date` and `jq` (both in CloudShell and Fedora).
+
+- `check`, `destroy-in` and `destroy` find resources only through the `lab-app` tag (Resource Groups Tagging API), so anything untagged is never touched.
+- `destroy` deletes only types it knows (SQS queues, SNS topics today) and names anything else it found and left. It exits non-zero if any delete failed.
+- A lab without a `lab-destroy-after` tag is never deleted by `--expired`.
+- AWS can keep listing a deleted resource for a few minutes, so `check` right after `destroy` may still show it, and a second `destroy` may report a delete error for it.
+
 ## Lines that matter for safety
 - `up.sh`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first. It refuses to run if `~/.sno-aws/current` exists (a cluster may still be up).
 - `down.sh`: `openshift-install destroy cluster` deletes only resources tagged with this cluster's ID, using `metadata.json` in the install folder. Keep that folder until destroy has finished.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
+- `lab-ctl.sh`: `delete_arn` is the only place that deletes, and it only gets ARNs that carry `lab-app=lab-openshift`. `up` creates only an SQS queue and an SNS topic.
 - Nothing in these scripts deletes files except `rm ~/.sno-aws/current` (a one-line pointer file).
 - Workflows: `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes every install wait for your approval. The `> cluster/create.log` redirect keeps the kubeadmin password out of the public Actions log. `aws s3 rm` in SNO down runs only after destroy succeeded. The run key is masked in the log, lives only in the runner's temp folder, and the last step of SNO up deletes it even when the install fails.
 
