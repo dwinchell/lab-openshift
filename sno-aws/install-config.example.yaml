@@ -1,10 +1,11 @@
 # Single Node OpenShift on AWS (installer-provisioned).
 # Copy to ~/.sno-aws/install-config.yaml, replace the <...> values, and keep it private:
-# it holds your pull secret. up.sh copies it into a fresh folder each time.
+# it holds your pull secret. lab-ctl.sh up copies it into a fresh folder each time and fills in
+# the LAB_* placeholders; leave those as they are.
 apiVersion: v1
 baseDomain: <sandbox.example.com>            # must be a public Route 53 hosted zone in this AWS account
 metadata:
-  name: sno
+  name: LAB_ID                        # the cluster is named after the lab, e.g. lab-12140200-ab12
 controlPlane:
   name: master
   replicas: 1                         # one node = SNO
@@ -39,9 +40,12 @@ networking:
 platform:
   aws:
     region: us-east-1
-    userTags:                         # every AWS resource gets these, so leftovers are easy to find
-      purpose: sno-sandbox
-      sno-cluster: sno
+    userTags:                         # every AWS resource gets these; lab-ctl.sh finds and expires labs by them
+      lab-app: lab-openshift
+      lab-id: LAB_ID
+      lab-created-at: "LAB_CREATED_AT"
+      lab-destroy-after: "LAB_DESTROY_AFTER"
+    propagateUserTags: true           # resources the cluster makes later (load balancers, volumes) get them too
 publish: External
 credentialsMode: Mint                 # cluster makes its own IAM users during install, so the installer's key can be
                                       # deleted afterwards. Needs fixed access keys, not aws login or SSO (see README)

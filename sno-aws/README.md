@@ -75,20 +75,24 @@ This is a personal lab: use only your personal Red Hat account and your own AWS 
    Use these access keys, not `aws login` or an SSO (IAM Identity Center) profile. Those give temporary credentials, and the installer rejects them with "AWS credentials provided by ... are not valid for Mint credentials mode". It only accepts temporary credentials in Manual mode, which this setup doesn't use.
 2. Public Route 53 hosted zone for your base domain. If you own a domain elsewhere, use a subdomain of it, e.g. `lab.example.com`. In CloudShell: `aws route53 create-hosted-zone --name lab.example.com --caller-reference $(date +%s)`. It prints four `NameServers`; at your domain's DNS provider, add an `NS` record for `lab` pointing to those four. `dig NS lab.example.com +short` should then list them. Put `lab.example.com` as `baseDomain` in your install config.
 3. `openshift-install`, `aws` CLI v2 and `jq` on your PATH.
-4. `mkdir -p ~/.sno-aws`, copy `install-config.example.yaml` to `~/.sno-aws/install-config.yaml`, fill in the `<...>` values.
+4. `mkdir -p ~/.sno-aws`, copy `install-config.example.yaml` to `~/.sno-aws/install-config.yaml`, fill in the `<...>` values. Leave `LAB_ID`, `LAB_CREATED_AT` and `LAB_DESTROY_AFTER` as they are: `lab-ctl.sh up` fills them in.
+   If you already have a config from `up.sh`, change three things to match the example: `metadata.name` becomes `LAB_ID`, the `userTags` become the four `lab-*` tags, and add `propagateUserTags: true`.
 5. Strongly suggested: an AWS Budget alert (e.g. $10/month) so a forgotten cluster emails you.
 
 ## Use
 ```
-bash up.sh      # ~45 min; prints the KUBECONFIG line
-bash down.sh    # destroys, then runs check-leftovers.sh
-bash check-leftovers.sh   # any time, read-only; no argument = sweep the whole region
+./lab-ctl.sh up 4h                 # ~45 min; installs a cluster that expires in 4 hours, prints the KUBECONFIG line
+./lab-ctl.sh check                 # labs, when each expires and time left
+./lab-ctl.sh destroy-in 2h         # move the destroy time to 2 hours from now, later or sooner
+./lab-ctl.sh destroy <lab>         # tear it down now
+./check-leftovers.sh               # any time, read-only; no argument = sweep the whole region
 ```
+More on `lab-ctl.sh` below. It needs the installer's access keys (`AWS_PROFILE=sno`) for `up`; `check`, `destroy-in` and `destroy` work with any credentials that have the permissions.
 
-Logging in after `up.sh`:
-- **Console URL and password:** the installer prints both at the end of its output. To see them again: `grep -E 'web-console|kubeadmin' "$(cat ~/.sno-aws/current)/.openshift_install.log" | tail -2`. The user name is `kubeadmin`, and the password is also in `auth/kubeadmin-password` in the cluster folder.
-- **The URL** is always `https://console-openshift-console.apps.<name>.<baseDomain>`, so `https://console-openshift-console.apps.sno.lab.example.com` for the example config. The browser warns about the certificate, because the cluster uses its own self-signed one; accepting it is expected for a lab.
-- **`oc` login:** `export KUBECONFIG=$(cat ~/.sno-aws/current)/auth/kubeconfig`, then `oc whoami --show-console` prints the same URL.
+Logging in after `up`:
+- **Console URL and password:** the installer prints both at the end of its output. To see them again: `grep -E 'web-console|kubeadmin' ~/.sno-aws/<lab>/.openshift_install.log | tail -2`. The user name is `kubeadmin`, and the password is also in `~/.sno-aws/<lab>/auth/kubeadmin-password`.
+- **The URL** is always `https://console-openshift-console.apps.<lab>.<baseDomain>`, for example `https://console-openshift-console.apps.lab-12140200-ab12.lab.example.com`. The browser warns about the certificate, because the cluster uses its own self-signed one; accepting it is expected for a lab.
+- **`oc` login:** `export KUBECONFIG=~/.sno-aws/<lab>/auth/kubeconfig`, then `oc whoami --show-console` prints the same URL.
 
 ## Running from GitHub Actions (no local machine needed)
 Four manual workflows in `.github/workflows/` each run one `lab-ctl.sh` command, so Actions and your shell do exactly the same thing. They sign in to AWS as the `sno-lab-github` role through GitHub's OIDC, so no AWS keys are stored in GitHub.
@@ -100,7 +104,7 @@ Four manual workflows in `.github/workflows/` each run one `lab-ctl.sh` command,
 | Lab destroy-in | `lab-ctl.sh destroy-in <duration> [lab]` | `sno-lab`: waits for your approval, since it can keep a lab running longer |
 | Lab destroy | `lab-ctl.sh destroy <lab>`, or `--expired` | `sno-lab-teardown` |
 
-For now they make and delete the stand-in SQS queue and SNS topic, like `lab-ctl.sh` itself. To install a real cluster, use `up.sh` and `down.sh`. The SNO up and SNO down workflows that installed one from Actions were removed; they are in this repo's history.
+`lab-ctl.sh` now installs a real cluster, but the workflows aren't ready for that yet: the runner has no `openshift-install`, no install config and no installer access keys, and Lab up stops after 10 minutes. Until that's done, Lab check and Lab destroy-in work; Lab up and Lab destroy stop with "openshift-install isn't on your PATH" before touching anything.
 
 ### One-time setup (run in CloudShell, inside the `lab-openshift` clone)
 If you set up the old SNO workflows, steps 1, 2, 4 and 5 are already done: only step 3 is new.
@@ -136,25 +140,26 @@ Actions > Lab up > Run workflow, enter a duration, then approve the run. Lab che
 
 Keep the AWS Budget alert.
 
-## lab-ctl.sh: expiry tags (first pass, stand-in resources)
-`lab-ctl.sh` tags everything a lab makes with when it expires, then lists labs, moves their destroy time later or sooner, or deletes them. For now `up` makes an SQS queue and an SNS topic (both free when idle) instead of a cluster, so the tagging and cleanup can be tested in minutes. It runs as whatever AWS user your shell has; a narrow IAM policy comes later.
-
-Every resource gets four tags: `lab-app=lab-openshift`, `lab-id`, `lab-created-at` and `lab-destroy-after` (UTC, like `2026-12-14T04:43:34Z`).
+## lab-ctl.sh: labs with an expiry
+`lab-ctl.sh up` installs a cluster named after the lab (like `lab-12140200-ab12`) and puts four tags on every AWS resource: `lab-app=lab-openshift`, `lab-id`, `lab-created-at` and `lab-destroy-after` (UTC, like `2026-12-14T04:43:34Z`). The installer adds them through `userTags` in the install config, and `propagateUserTags` makes the cluster add them to what it creates later, such as load balancers and volumes.
 
 ```
-./lab-ctl.sh up 5m                 # make a lab that expires in 5 minutes
+./lab-ctl.sh up 4h                 # install a cluster that expires in 4 hours (~45 min)
 ./lab-ctl.sh check                 # list labs, when each expires and time left
-./lab-ctl.sh destroy-in 4h         # destroy 4 hours from now, later or sooner than before
+./lab-ctl.sh destroy-in 8h         # destroy 8 hours from now, later or sooner than before
 ./lab-ctl.sh destroy-in 1h         # e.g. cut an 8-hour lab down to 1 hour
-./lab-ctl.sh destroy --expired     # delete every lab past its expiry
-./lab-ctl.sh destroy lab-12140043-73d5
+./lab-ctl.sh destroy --expired     # tear down every lab past its expiry
+./lab-ctl.sh destroy lab-12140200-ab12
 ```
-Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only when more than one lab exists. Region is `AWS_REGION`, default `us-east-1`. Needs GNU `date` and `jq` (both in CloudShell and Fedora).
+Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only when more than one lab exists. Region is `AWS_REGION`, default `us-east-1`. The install config is `~/.sno-aws/install-config.yaml`, or `LAB_INSTALL_CONFIG`. Needs `openshift-install` (for `up` and `destroy`), GNU `date`, `jq` and `openssl`.
 
-- `check`, `destroy-in` and `destroy` find resources only through the `lab-app` tag (Resource Groups Tagging API), so anything untagged is never touched.
-- `destroy` deletes only types it knows (SQS queues, SNS topics today) and names anything else it found and left. It exits non-zero if any delete failed.
-- A lab without a `lab-destroy-after` tag is never deleted by `--expired`.
-- AWS can keep listing a deleted resource for a few minutes, so `check` right after `destroy` may still show it, and a second `destroy` may report a delete error for it.
+- One lab at a time: `up` refuses to start while any lab exists.
+- The install folder is `~/.sno-aws/<lab>`. `destroy` doesn't need it: it rebuilds the installer's `metadata.json` from the tags and runs `openshift-install destroy cluster`, so a lab can be torn down from any machine, even after a failed install.
+- If `up` fails, everything it made is already tagged, so it's torn down at its expiry like any other lab, or right away with `destroy`.
+- A lab's expiry is the one on its VPC. Things the cluster creates after a `destroy-in` copy the tags it was installed with, so they can carry an older time; the VPC's time wins. A failed install with no VPC uses the latest time on any of its resources.
+- `check`, `destroy-in` and `destroy` find labs only through the `lab-app` tag (Resource Groups Tagging API).
+- A lab without a `lab-destroy-after` tag is never torn down by `--expired`.
+- AWS can keep listing a deleted resource for a few minutes, so `check` right after `destroy` may still show it.
 
 ### Automatic cleanup on the reminder-light server
 Every 15 minutes a systemd timer on the reminder-light server runs `lab-ctl.sh destroy --expired`. (Fedora's cloud image has no cron daemon; a systemd timer does the same job and logs to the journal.) The files are in `lab-cleaner/`.
@@ -186,22 +191,21 @@ Set it up (once):
 See what it did: `journalctl -u lab-cleaner --since today` on the server. Run it now: `sudo systemctl start lab-cleaner`.
 
 - reminder-light's Terraform doesn't know about any of this. `terraform apply` leaves the extra policy alone, but if it replaces the instance, the timer is gone: run step 3 again.
-- When it starts deleting real clusters, the policy grows. Until then it can't touch a cluster.
+- It can't tear down a real cluster yet: the server has no `openshift-install`, and its policy allows deleting only queues and topics. Until that's set up, nothing destroys an expired cluster for you, so run `lab-ctl.sh destroy` yourself and keep the budget alert. `install.sh` pins a commit, so the server keeps running the stand-in version until you run it again.
 - Remove it: on the server `sudo systemctl disable --now lab-cleaner.timer`, and in CloudShell `aws iam delete-role-policy --role-name reminder-light-instance --policy-name lab-cleaner`.
 
 ## Lines that matter for safety
-- `up.sh`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first. It refuses to run if `~/.sno-aws/current` exists (a cluster may still be up).
-- `down.sh`: `openshift-install destroy cluster` deletes only resources tagged with this cluster's ID, using `metadata.json` in the install folder. Keep that folder until destroy has finished.
+- `lab-ctl.sh up`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first, and it refuses to run while any lab exists.
+- `lab-ctl.sh destroy`: `openshift-install destroy cluster` is the only thing that deletes. The `metadata.json` it gets tells it to delete resources carrying any of: `lab-id=<lab>`, `kubernetes.io/cluster/<infra id>=owned`, `sigs.k8s.io/cluster-api-provider-aws/cluster/<infra id>=owned`, or the cluster's `openshiftClusterID`. All four belong to that one lab. The infra id comes from the lab's own tags, and if it finds none or more than one, it stops.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
-- `lab-ctl.sh`: `delete_arn` is the only place that deletes, and it only gets ARNs that carry `lab-app=lab-openshift`. `up` creates only an SQS queue and an SNS topic.
 - `lab-cleaner/lab-cleaner-policy.json`: the only deletes it allows are SQS queues and SNS topics named `lab-*` and tagged `lab-app=lab-openshift`.
-- Nothing in these scripts deletes files except `rm ~/.sno-aws/current` (a one-line pointer file).
+- The only file `lab-ctl.sh` deletes is the temporary folder it made for `metadata.json`, after a successful destroy.
 - Workflows: each is one `lab-ctl.sh` call. `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes Lab up and Lab destroy-in wait for your approval. Inputs reach the script through environment variables, never pasted into the shell command, so an input can't run code.
 - `github-actions/lab-ctl-policy.json`: the role can create only `lab-*` queues and topics, and delete only those tagged `lab-app=lab-openshift`.
 
 ## Teardown checklist
-- [ ] `./down.sh` ended with "Destroyed ..."
-- [ ] `check-leftovers.sh` shows no instances, NAT gateways, Elastic IPs, load balancers or unattached volumes (the tag list can lag a few minutes)
+- [ ] `./lab-ctl.sh destroy <lab>` ended with "Destroyed <lab>."
+- [ ] `./lab-ctl.sh check` shows no labs, and `check-leftovers.sh` shows no instances, NAT gateways, Elastic IPs, load balancers or unattached volumes (both can lag a few minutes)
 - [ ] Only your base-domain zone remains in Route 53
-- [ ] If destroy failed: re-run `./down.sh` (it is safe to repeat). Don't delete the install folder until it succeeds.
+- [ ] If destroy failed: run it again (it is safe to repeat).
 - [ ] Next day, glance at AWS Cost Explorer for the session's total
