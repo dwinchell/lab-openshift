@@ -162,13 +162,16 @@ Durations are minutes or hours (`30m`, `4h`). `destroy-in` needs a lab id only w
 - AWS can keep listing a deleted resource for a few minutes, so `check` right after `destroy` may still show it.
 
 ### Automatic cleanup on the reminder-light server
-Every 15 minutes a systemd timer on the reminder-light server runs `lab-ctl.sh destroy --expired`. (Fedora's cloud image has no cron daemon; a systemd timer does the same job and logs to the journal.) The files are in `lab-cleaner/`.
+Every 15 minutes a systemd timer on the reminder-light server runs `lab-ctl.sh destroy --expired`, which runs `openshift-install destroy cluster` for each expired lab. (Fedora's cloud image has no cron daemon; a systemd timer does the same job and logs to the journal.) The files are in `lab-cleaner/`.
 
-What it can do (`lab-cleaner/lab-cleaner-policy.json`, added to the server's instance role):
-- `tag:GetResources`, which only lists tags. AWS doesn't let this one be narrowed.
-- `sqs:DeleteQueue` and `sns:DeleteTopic`, only in us-east-1, only on names starting `lab-`, and only when the resource is tagged `lab-app=lab-openshift`.
+What it can do (`lab-cleaner/lab-cleaner-policy.json`, added to the server's instance role). The deletes are the ones the installer's destroy code makes, narrowed to the lab:
+- **Read:** list tags, and describe or list EC2, load balancers, IAM roles and users, and Route 53 zones and records. Nothing that reads data in them.
+- **EC2 and load balancers:** delete only what's tagged `lab-app=lab-openshift`: instances, volumes, snapshots, images, the VPC and its subnets, gateways, route tables, security groups, Elastic IPs, endpoints and load balancers. So it can't touch the reminder-light server or its network, which aren't tagged.
+- **IAM:** delete roles, instance profiles and users, and their keys and policies, only when the name starts with `lab-` (the cluster's infra id). Its own role, `reminder-light-instance`, and your `sno-installer` users don't match.
+- **S3:** empty and delete buckets whose name starts with `lab-`.
+- **Route 53:** change records only when every name in the change contains `.lab-`, like `api.lab-12140200-ab12.<baseDomain>`. Delete a hosted zone: this one can't be narrowed, but AWS refuses to delete a zone that still has records, and the installer only picks the lab's private zone by its tags.
 
-It can't create, retag or read anything else. It runs as its own user, `lab-cleaner`, with no shell and no write access outside `/var/lib/lab-cleaner`. `install.sh` installs `lab-ctl.sh` from a commit id you give it, so the code that deletes things changes only when you run it again.
+It runs as its own user, `lab-cleaner`, with no shell and no write access outside `/var/lib/lab-cleaner`. `install.sh` installs `lab-ctl.sh` from a commit id you give it, and `openshift-install` for the OpenShift version you give it, checked against Red Hat's published checksum. So the code that deletes things changes only when you run it again.
 
 Set it up (once):
 
@@ -185,20 +188,22 @@ Set it up (once):
    curl -fsSLo /tmp/lab-cleaner-install.sh https://raw.githubusercontent.com/dwinchell/lab-openshift/$REF/sno-aws/lab-cleaner/install.sh
    ```
    ```
-   sudo bash /tmp/lab-cleaner-install.sh $REF
+   sudo bash /tmp/lab-cleaner-install.sh $REF <OpenShift version>
    ```
+   Use the version you install clusters with: `openshift-install version` shows it, like `4.21.5`. The download is a few hundred MB.
 
 See what it did: `journalctl -u lab-cleaner --since today` on the server. Run it now: `sudo systemctl start lab-cleaner`.
 
 - reminder-light's Terraform doesn't know about any of this. `terraform apply` leaves the extra policy alone, but if it replaces the instance, the timer is gone: run step 3 again.
-- It can't tear down a real cluster yet: the server has no `openshift-install`, and its policy allows deleting only queues and topics. Until that's set up, nothing destroys an expired cluster for you, so run `lab-ctl.sh destroy` yourself and keep the budget alert. `install.sh` pins a commit, so the server keeps running the stand-in version until you run it again.
+- Not yet tested against a real cluster. If a teardown stops with an access-denied error, the journal names the action: run `lab-ctl.sh destroy <lab>` from CloudShell to finish it, and the policy needs that action added.
+- The server is a t4g.micro with 1 GB of memory and an 8 GB disk. A teardown should fit, but that's untested too.
 - Remove it: on the server `sudo systemctl disable --now lab-cleaner.timer`, and in CloudShell `aws iam delete-role-policy --role-name reminder-light-instance --policy-name lab-cleaner`.
 
 ## Lines that matter for safety
 - `lab-ctl.sh up`: `openshift-install create cluster` starts billing. `aws sts get-caller-identity` shows which account first, and it refuses to run while any lab exists.
 - `lab-ctl.sh destroy`: `openshift-install destroy cluster` is the only thing that deletes. The `metadata.json` it gets tells it to delete resources carrying any of: `lab-id=<lab>`, `kubernetes.io/cluster/<infra id>=owned`, `sigs.k8s.io/cluster-api-provider-aws/cluster/<infra id>=owned`, or the cluster's `openshiftClusterID`. All four belong to that one lab. The infra id comes from the lab's own tags, and if it finds none or more than one, it stops.
 - `check-leftovers.sh`: only `describe`/`list`/`get` calls. Changes nothing.
-- `lab-cleaner/lab-cleaner-policy.json`: the only deletes it allows are SQS queues and SNS topics named `lab-*` and tagged `lab-app=lab-openshift`.
+- `lab-cleaner/lab-cleaner-policy.json`: EC2 and load balancer deletes need the `lab-app=lab-openshift` tag; IAM and S3 deletes need a name starting `lab-`; Route 53 record changes need names containing `.lab-`. `route53:DeleteHostedZone` is the one delete on any resource.
 - The only file `lab-ctl.sh` deletes is the temporary folder it made for `metadata.json`, after a successful destroy.
 - Workflows: each is one `lab-ctl.sh` call. `id-token: write` only lets a job ask AWS for short-lived credentials. `environment: sno-lab` is what makes Lab up and Lab destroy-in wait for your approval. Inputs reach the script through environment variables, never pasted into the shell command, so an input can't run code.
 - `github-actions/lab-ctl-policy.json`: the role can create only `lab-*` queues and topics, and delete only those tagged `lab-app=lab-openshift`.

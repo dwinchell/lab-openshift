@@ -1,7 +1,7 @@
 # Deletes expired labs once. lab-cleaner.timer starts it every 15 minutes.
 # AWS credentials come from the instance's role (see lab-cleaner-policy.json).
 [Unit]
-Description=Delete expired lab resources (lab-ctl.sh destroy --expired)
+Description=Tear down expired labs (lab-ctl.sh destroy --expired)
 Wants=network-online.target
 After=network-online.target
 
@@ -12,7 +12,8 @@ Environment=AWS_REGION=us-east-1
 Environment=HOME=/var/lib/lab-cleaner
 StateDirectory=lab-cleaner
 ExecStart=/usr/local/bin/lab-ctl.sh destroy --expired
-TimeoutStartSec=10min
+TimeoutStartSec=45min
+# A teardown usually takes 10-20 minutes. The timer doesn't start a second run while one is going.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
